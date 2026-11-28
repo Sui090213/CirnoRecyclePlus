@@ -281,6 +281,11 @@ public class FreezerService {
         if (!options.keepAlarms)
             Handlers.alarms.post(() -> ForceAppStandbyListener.removeAlarmsForUid(appRecord));
 
+        // 冻结的进程已经不会执行任何用户逻辑, 却仍可能持有 PARTIAL wake lock, 继续阻止 CPU
+        // suspend 直到解冻为止. 异步投递: 这里持有 FreezerService.LOCK, 不能直接抢 PMS.mLock.
+        if (!options.keepWakeLock)
+            Handlers.wakelock.post(() -> WakeLockManager.suspend(appRecord));
+
         if (!options.keepNetwork) {
             // 文件选择器 / 网络代理被冻住后断网会直接影响整机可用性; 这些包现在也会被
             // isProtected 提前挡住, 这里再兜一层, 防止旧冻结状态走到 socketDestroy.
@@ -380,6 +385,12 @@ public class FreezerService {
 
         // 只有真正上报过「uid 冻结」才需要上报解冻 (部分冻结从来没上报过).
         reportUnfrozenLocked(appRecord);
+
+        // 还原冻结期间被禁用的 wake lock. 必须异步: 本方法在持有 Cirno LOCK 时被调用,
+        // 而 restore 要抢 PowerManagerService.mLock, 同步调用会构成 AB-BA 死锁.
+        if (WakeLockManager.isManaged(appRecord.getUid())
+                && !AppConfigs.getOptions(appRecord.getPackageName(), appRecord.getUserId()).keepWakeLock)
+            Handlers.wakelock.post(() -> WakeLockManager.restore(appRecord));
         appRecord.setFrozen(false);
         appRecord.clearFrozenSince();
         appRecord.resetChildReapState();
