@@ -38,6 +38,24 @@ public class GlobalSettings {
     public boolean wakeLockManagementEnabled = true;
 
     /**
+     * wake lock 管理的实现策略, 仅用于跨版本验证, 正常运行保持 {@link #WAKE_LOCK_STRATEGY_AUTO}.
+     *
+     * <ul>
+     *   <li>0 (自动): 按 L0 -> L1 -> L2 顺序探测, 用第一个可用的;</li>
+     *   <li>1 (强制 L1): {@code setDisabled} + hook {@code setWakeLockDisabledStateLocked},
+     *       面向没有 {@code mIsFrozen} 的 Android 13–15;</li>
+     *   <li>2 (强制 L2): 从 {@code mWakeLocks} 摘除并用原 IBinder token 重建, 兜底任何版本.</li>
+     * </ul>
+     *
+     * <p>手改 JSON 测试时配合 {@code wakeLockManagementEnabled=true} 使用. 写成非法值按 0 处理.
+     */
+    public int wakeLockStrategy = WAKE_LOCK_STRATEGY_AUTO;
+
+    public static final int WAKE_LOCK_STRATEGY_AUTO = 0;
+    public static final int WAKE_LOCK_STRATEGY_L1 = 1;
+    public static final int WAKE_LOCK_STRATEGY_L2 = 2;
+
+    /**
      * 校正后的网速豁免阈值 (KB/s); {@code <= 0} 表示关闭网速豁免.
      *
      * <p>为什么在读取处 clamp 而不是在反序列化时改字段: 配置对象是 App 与 system_server

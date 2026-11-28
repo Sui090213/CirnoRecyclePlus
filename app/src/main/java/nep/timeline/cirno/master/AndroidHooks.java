@@ -41,6 +41,7 @@ import nep.timeline.cirno.hooks.android.signal.SendSignalHook;
 import nep.timeline.cirno.hooks.android.signal.SendSignalQuietHook;
 import nep.timeline.cirno.hooks.android.vpn.VpnStateHook;
 import nep.timeline.cirno.hooks.android.wakelock.WakeLockHook;
+import nep.timeline.cirno.hooks.android.wakelock.WakeLockDisabledStateHook;
 import nep.timeline.cirno.hooks.android.window.WindowAddHook;
 import nep.timeline.cirno.hooks.android.window.WindowAppOpStateInitHook;
 import nep.timeline.cirno.hooks.android.window.WindowAppOpVisibilityHook;
@@ -92,6 +93,8 @@ public class AndroidHooks {
             new BroadcastSkipHook(classLoader);
         // WakeLock
         new WakeLockHook(classLoader);
+        // L1 策略: 维持手动 setDisabled 的结果, 防止被 PMS 按 procState 重算覆盖.
+        new WakeLockDisabledStateHook(classLoader);
         // Activity
         new ActivityManagerServiceHook(classLoader);
         new ActivityStatsHook(classLoader);
