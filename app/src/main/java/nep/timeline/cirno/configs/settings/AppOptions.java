@@ -45,18 +45,6 @@ public class AppOptions {
     public boolean keepAlarms = false;
 
     /**
-     * 冻结时是否保留 wake lock (默认收回).
-     *
-     * <p>被冻结的进程已经不会执行任何用户逻辑, 却仍可能持有 PARTIAL wake lock, 让它继续挂着
-     * 就是在白白阻止 CPU suspend. Cirno 是直接写 cgroup 冻结的, PowerManagerService 收不到
-     * binder 的冻结通知, 那条「已冻结就自动禁用锁」的原生逻辑走不到, 锁会一直挂到解冻为止.
-     * 所以冻结时由 {@code WakeLockManager} 主动把该进程的 PARTIAL 锁置为 disabled.
-     *
-     * <p>打开后冻结时不动 wake lock. 只在确实需要它在后台继续保活时使用 —— 代价是 CPU 无法休眠.
-     */
-    public boolean keepWakeLock = false;
-
-    /**
      * 正在使用定位时是否跳过冻结.
      *
      * <p>默认开启, 与改造前的硬编码行为完全一致 (以前代码里写死「定位中不冻结」):

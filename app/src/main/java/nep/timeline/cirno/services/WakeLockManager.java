@@ -8,6 +8,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
+import nep.timeline.cirno.GlobalVars;
+import nep.timeline.cirno.configs.settings.GlobalSettings;
 import nep.timeline.cirno.entity.AppRecord;
 import nep.timeline.cirno.log.Log;
 import nep.timeline.cirno.reflect.CakeReflection;
@@ -114,6 +116,16 @@ public final class WakeLockManager {
     private static void apply(AppRecord appRecord, boolean freeze) {
         if (unusable)
             return;
+
+        // 功能级熔断只管「新的禁用」, 不能拦「归还」:
+        // 用户关掉开关时, 已经 disabled 的锁仍在 SUSPENDED 里, 必须让解冻路径
+        // 照常把它们还原. 否则应用解冻后锁停在 disabled —— 它在前台跑, 却不再
+        // 阻止 CPU 休眠, 反而会卡播放 / 断下载, 比不生效更糟.
+        if (freeze) {
+            GlobalSettings settings = GlobalVars.globalSettings;
+            if (settings != null && !settings.wakeLockManagementEnabled)
+                return;
+        }
 
         Object service = resolveService();
         if (service == null)

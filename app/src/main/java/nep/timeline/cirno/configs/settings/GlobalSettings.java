@@ -29,6 +29,15 @@ public class GlobalSettings {
     public int networkSpeedThresholdKbps = DEFAULT_NETWORK_SPEED_THRESHOLD_KBPS;
 
     /**
+     * 冻结时是否禁用目标进程的 PARTIAL wake lock (默认开启).
+     *
+     * <p>关掉之后 [nep.timeline.cirno.services.WakeLockManager] 整体停用, 冻结不再碰 wake lock.
+     * 这是一个功能级熔断开关: 万一发现某个应用因为锁被禁用而行为异常, 可以一键关掉全部,
+     * 不必逐个应用去改配置.
+     */
+    public boolean wakeLockManagementEnabled = true;
+
+    /**
      * 校正后的网速豁免阈值 (KB/s); {@code <= 0} 表示关闭网速豁免.
      *
      * <p>为什么在读取处 clamp 而不是在反序列化时改字段: 配置对象是 App 与 system_server
