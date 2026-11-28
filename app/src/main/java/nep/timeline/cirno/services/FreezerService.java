@@ -198,6 +198,10 @@ public class FreezerService {
             // 部分冻结 (进程规则排除了部分进程, 或某些进程写 cgroup.freeze 失败):
             // 不通知系统整个 uid 冻结, 也不动闹钟 / 网络, 只记录进程级冻结标记.
             Log.d(appRecord.getPackageNameWithUser() + " 已按进程规则部分冻结");
+            // 已冻住的那部分进程仍可能持有 PARTIAL wake lock, 必须一并禁用:
+            // notifyFrozenLocked 只在「全部进程都冻上」时才调用, 部分冻结走不到那里.
+            if (!options.keepWakeLock)
+                Handlers.wakelock.post(() -> WakeLockManager.suspend(appRecord));
             syncReportedStateLocked(appRecord);
             return;
         }

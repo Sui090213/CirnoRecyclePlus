@@ -3,7 +3,6 @@ package nep.timeline.cirno.services;
 import android.os.PowerManager;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -39,10 +38,15 @@ public final class WakeLockManager {
     /** Wake lock 级别位掩码; PowerManager 里同名常量是 hidden 的, 这里自带一份避免编译期依赖. */
     private static final int WAKE_LOCK_LEVEL_MASK = 0x0000ffff;
 
-    /** 冻结期间被我们置成 frozen 的 pid, 按 uid 分组, 解冻时只还原这些. */
+    /**
+     * 冻结期间被我们置成 frozen 的 pid, 按 uid 分组.
+     *
+     * <p>用「合并」而不是「覆盖」: 一个应用可能分多次冻结不同进程 (部分冻结 -> 再冻其余),
+     * 后一次若直接 put 会丢掉前一次记下的 pid, 解冻时就还原不全.
+     */
     private static final Map<Integer, Set<Integer>> SUSPENDED = new ConcurrentHashMap<>();
 
-    /** PowerManagerService 实例, 由 WakeLockHook 在 acquireWakeLockInternal 上捕获. */
+    /** PowerManagerService 实例: 优先由 WakeLockHook 在 acquireWakeLockInternal 上捕获. */
     private static volatile Object powerManagerService;
 
     /** 探测失败 / 运行期异常后永久停用, 避免每 2 秒刷一次异常. */
@@ -75,10 +79,47 @@ public final class WakeLockManager {
         apply(appRecord, false);
     }
 
-    private static void apply(AppRecord appRecord, boolean freeze) {
+    /**
+     * 取 PowerManagerService 实例.
+     *
+     * <p>主路径是 WakeLockHook 在 {@code acquireWakeLockInternal} 上捕获; 但那次 hook 一旦
+     * 因为签名变化 / 时序原因没跑到, 实例会一直是 null, 表现就是「静默不生效」. 所以这里
+     * 再留一条兜底: 从 {@code LocalServices} 拿 {@code PowerManagerInternal} 的实现
+     * ({@code PowerManagerService.LocalService}), 它通过 {@code this$0} 持有外部实例.
+     */
+    private static Object resolveService() {
         Object service = powerManagerService;
-        if (unusable || service == null)
+        if (service != null)
+            return service;
+
+        try {
+            Class<?> localServices = Class.forName("android.util.LocalServices");
+            Class<?> powerManagerInternal = Class.forName("android.os.PowerManagerInternal");
+            Object localService = CakeReflection.callStaticMethod(localServices, "getService",
+                    new Class<?>[]{Class.class}, powerManagerInternal);
+            if (localService == null)
+                return null;
+
+            service = CakeReflection.getSurroundingThis(localService);
+            if (service != null) {
+                powerManagerService = service;
+                Log.d("WakeLockManager: 已通过 LocalServices 取得 PowerManagerService 实例");
+            }
+        } catch (Throwable t) {
+            Log.e("WakeLockManager: 无法获取 PowerManagerService 实例", t);
+        }
+        return service;
+    }
+
+    private static void apply(AppRecord appRecord, boolean freeze) {
+        if (unusable)
             return;
+
+        Object service = resolveService();
+        if (service == null)
+            return;
+
+        final int uid = appRecord.getUid();
 
         try {
             Object wakeLocksRaw = CakeReflection.getObjectField(service, "mWakeLocks");
@@ -90,15 +131,19 @@ public final class WakeLockManager {
             }
 
             final List<?> wakeLocks = (List<?>) wakeLocksRaw;
-            final int uid = appRecord.getUid();
-            final Set<Integer> pids = freeze ? frozenPidsOf(appRecord) : SUSPENDED.remove(uid);
+            final Set<Integer> pids;
 
             if (freeze) {
+                Set<Integer> now = frozenPidsOf(appRecord);
+                if (now.isEmpty())
+                    return;
+                Set<Integer> merged = SUSPENDED.computeIfAbsent(uid, k -> ConcurrentHashMap.newKeySet());
+                merged.addAll(now);
+                pids = merged;
+            } else {
+                pids = SUSPENDED.remove(uid);
                 if (pids == null || pids.isEmpty())
                     return;
-                SUSPENDED.put(uid, pids);
-            } else if (pids == null || pids.isEmpty()) {
-                return;
             }
 
             List<Object> affected = new ArrayList<>();
@@ -135,14 +180,14 @@ public final class WakeLockManager {
                     + affected.size() + " 个 wake lock");
         } catch (Throwable t) {
             unusable = true;
-            SUSPENDED.remove(appRecord.getUid());
+            SUSPENDED.remove(uid);
             Log.e("WakeLockManager 不可用, 已停用 wake lock 管理", t);
         }
     }
 
     /** 收集该应用当前确实处于冻结态的进程 pid. */
     private static Set<Integer> frozenPidsOf(AppRecord appRecord) {
-        Set<Integer> pids = new HashSet<>();
+        Set<Integer> pids = ConcurrentHashMap.newKeySet();
         for (ProcessRecord processRecord : appRecord.getProcessRecords()) {
             if (processRecord == null || processRecord.isDeathProcess())
                 continue;
