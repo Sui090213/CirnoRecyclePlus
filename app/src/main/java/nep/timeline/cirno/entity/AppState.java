@@ -26,6 +26,13 @@ public class AppState {
      * 因此用两个独立的可见性集合求交集, 详见下面的 updateOverlayState().
      */
     private volatile boolean overlay = false;
+    /**
+     * 最近一次采样到的网络速率 (字节/秒), 0 表示没有流量 / 未知.
+     *
+     * <p>由运行时状态线程每 2 秒采样一次写入 (见 NetworkSpeedMonitor), 冻结线程读它决定
+     * 「是不是正在高速下载, 先别冻」. volatile: 写和读在不同线程, 且不需要保证一致性以外的语义.
+     */
+    private volatile long networkSpeedBps;
     private final Set<IBinder> activities = new HashSet<>();
     private final Set<IBinder> locationListeners = new HashSet<>();
     private final Set<Integer> interfaceIds = new HashSet<>();
@@ -74,6 +81,28 @@ public class AppState {
             return false;
         vpn = value;
         return true;
+    }
+
+    /**
+     * 更新采样到的网络速率 (字节/秒).
+     *
+     * <p>和上面几个 setter 一样返回「是否有变化」: 调用方 (运行时状态线程) 可以据此决定
+     * 要不要额外做点什么, 状态文件本身靠内容签名判断, 不受影响.
+     *
+     * @param value 字节/秒; {@code <= 0} 统一按 0 (无流量 / 未知) 处理
+     * @return 速率是否真的变了
+     */
+    public synchronized boolean setNetworkSpeedBps(long value) {
+        long normalized = Math.max(0L, value);
+        if (networkSpeedBps == normalized)
+            return false;
+        networkSpeedBps = normalized;
+        return true;
+    }
+
+    /** 网络速率 (字节/秒); 0 表示没有流量或采样不可用. */
+    public long getNetworkSpeedBps() {
+        return networkSpeedBps;
     }
 
     /**

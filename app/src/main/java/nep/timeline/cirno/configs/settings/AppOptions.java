@@ -44,6 +44,45 @@ public class AppOptions {
     /** 冻结时是否保留闹钟 (默认移除, 打开后不移除, 推送类应用可以这样保活). */
     public boolean keepAlarms = false;
 
+    /**
+     * 正在使用定位时是否跳过冻结.
+     *
+     * <p>默认开启, 与改造前的硬编码行为完全一致 (以前代码里写死「定位中不冻结」):
+     * 导航 / 轨迹记录 / 运动类应用被冻住后定位会直接中断, 恢复时要重新申请.
+     * 关掉之后即使应用正在使用定位也会被冻结 (少数长期偷跑定位的应用可以这样治).
+     *
+     * <p>注意: 用户显式打开 {@link #allowFreezeGoogle} 的 Google 服务不受这里影响,
+     * 保持原来「允许冻结 Google 服务时跳过这三项保护」的语义.
+     */
+    public boolean keepLocation = true;
+
+    /**
+     * 正在录音时是否跳过冻结.
+     *
+     * <p>默认开启 (以前写死): 录音机 / 通话录音 / 语音备忘被冻住会直接断掉正在写的录音文件.
+     * 关掉之后即使正在录音也会被冻结.
+     */
+    public boolean keepRecording = true;
+
+    /**
+     * 正在使用 VPN 时是否跳过冻结.
+     *
+     * <p>默认开启 (以前写死): 冻住 VPN 应用会让整机代理 / 分流规则失效, 表现是「网全断」.
+     * 关掉之后即使应用正在提供 VPN 服务也会被冻结.
+     */
+    public boolean keepVpn = true;
+
+    /**
+     * 是否允许「网速过高时跳过冻结」.
+     *
+     * <p>应用正在高速下载 / 上传 (例如商店更新、网盘同步、推送长连接在拉数据) 时先不冻结,
+     * 等网速降下来再冻, 否则会把传输打断. 阈值是全局的, 见
+     * {@link GlobalSettings#networkSpeedThresholdKbps} (该值小于等于 0 时本开关不生效).
+     *
+     * <p>默认开启: 只影响「后台有真实流量」的应用, 平时不会额外豁免任何东西.
+     */
+    public boolean allowNetworkSpeedExemption = true;
+
     /** 是否允许内存回收模块回收这个应用的 cgroup 内存. */
     public boolean allowReclaim = true;
 

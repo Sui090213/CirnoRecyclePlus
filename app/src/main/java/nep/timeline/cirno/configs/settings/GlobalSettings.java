@@ -2,7 +2,42 @@ package nep.timeline.cirno.configs.settings;
 
 import nep.timeline.cirno.memory.MemorySettings;
 
+/**
+ * 全局配置 (对应 {@code /data/misc/CirnoRecycle/GlobalSettings.json}).
+ *
+ * <p>新增字段时必须给合理默认值: 旧配置文件里缺字段时 Gson 会保留字段初始值, 所以默认值
+ * 就是「老用户升级后的行为」.
+ */
 public class GlobalSettings {
+    /** 默认的网速豁免阈值 (KB/s). 与 {@link AppOptions#allowNetworkSpeedExemption} 配合使用. */
+    public static final int DEFAULT_NETWORK_SPEED_THRESHOLD_KBPS = 100;
+
     public int netlinkUnit;
     public MemorySettings memory = new MemorySettings();
+
+    /**
+     * 网速豁免的全局阈值 (KB/s).
+     *
+     * <p>这里没有「每个应用单独设一个阈值」的选项: 只有这一个全局值, 配合
+     * {@link AppOptions#allowNetworkSpeedExemption} 决定「这个应用现在是不是在高速传输」.
+     * 采样到的速率大于等于该值 (KB/s) 时跳过本次冻结.
+     *
+     * <p>{@code <= 0} 表示关闭网速豁免 (相当于对全部应用关掉这个功能).
+     * 手改 JSON 写成负数时, 读取方会按 0 处理 (用 {@link #effectiveNetworkSpeedThresholdKbps()}),
+     * 不会被当成「负数阈值」实现成永远豁免.
+     */
+    public int networkSpeedThresholdKbps = DEFAULT_NETWORK_SPEED_THRESHOLD_KBPS;
+
+    /**
+     * 校正后的网速豁免阈值 (KB/s); {@code <= 0} 表示关闭网速豁免.
+     *
+     * <p>为什么在读取处 clamp 而不是在反序列化时改字段: 配置对象是 App 与 system_server
+     * 共享的可写快照, 顺手改字段会掩盖用户的错误输入; 而读取方每 2 秒都会读一次,
+     * 在读取处统一校正最省事, 也不会让「负数」这种非法值漏进冻结判断.
+     */
+    public int effectiveNetworkSpeedThresholdKbps() {
+        if (networkSpeedThresholdKbps < 0)
+            return 0;
+        return networkSpeedThresholdKbps;
+    }
 }

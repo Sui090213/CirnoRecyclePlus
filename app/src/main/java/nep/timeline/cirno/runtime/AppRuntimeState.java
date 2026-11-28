@@ -27,6 +27,17 @@ public class AppRuntimeState {
     /** 正在显示悬浮窗 (应用侧可见 + AppOps 允许, 两个来源的交集). */
     public boolean overlay;
 
+    /**
+     * 应用 cgroup 的 {@code memory.current} (字节), 0 表示未知 (读不到 / 内核没开 memory 控制器).
+     *
+     * <p>由 {@code CgroupMemory.getCurrentBytes(uid)} 读取, 约 15 秒才刷新一次并量化到 1 MB:
+     * 状态文件靠「内容签名」判断要不要重写, 每 2 秒都变的精确值会让磁盘写入量翻好几倍.
+     */
+    public long memoryBytes;
+
+    /** 最近一次采样到的网络速率 (字节/秒), 0 表示没有流量 / 采样不可用. */
+    public long networkSpeedBps;
+
     /** 应用的所有存活进程. */
     public List<ProcessRuntimeState> processes = new ArrayList<>();
 }

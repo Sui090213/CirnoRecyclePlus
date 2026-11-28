@@ -19,9 +19,10 @@ configure<ApplicationExtension> {
         applicationId = "com.flyingr.cirnorecycle"
         minSdk = 31
         targetSdk = 36
-        versionCode = 14
-        // beta 版本: 不发布正式 Release, 仅用于测试悬浮窗/输入法/自动填充豁免与冻结核心修复.
-        versionName = "1.5-beta"
+        versionCode = 15
+        // v1.7: 网速阈值豁免、豁免项下放给用户、悬浮底栏（可切回旧样式）、
+        // 修复切回已冻结应用画面卡死、列表显示内存占用、millet 假成功修正.
+        versionName = "1.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

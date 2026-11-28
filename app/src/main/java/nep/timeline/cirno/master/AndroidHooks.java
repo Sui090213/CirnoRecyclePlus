@@ -6,6 +6,7 @@ import android.os.FileObserver;
 import nep.timeline.cirno.configs.ConfigFileObserver;
 import nep.timeline.cirno.hooks.android.activity.ActivityLaunchThawHook;
 import nep.timeline.cirno.hooks.android.activity.ActivityManagerServiceHook;
+import nep.timeline.cirno.hooks.android.activity.ActivityResumeThawHook;
 import nep.timeline.cirno.hooks.android.activity.ActivityStatsHook;
 import nep.timeline.cirno.hooks.android.activity.ContentProviderThawHook;
 import nep.timeline.cirno.hooks.android.activity.ServiceStartHook;
@@ -97,6 +98,9 @@ public class AndroidHooks {
         // 启动 Activity / 查询 ContentProvider / 返回结果前解冻目标进程.
         // 必须在 ActivityStatsHook 之后安装: 结果返回时要用它维护的 token -> AppRecord 映射.
         new ActivityLaunchThawHook(classLoader);
+        // 恢复已有任务 (最近任务 / 返回手势 / 切回应用) 前解冻: 冻结进程无法响应 resume 事务,
+        // 不解冻就会表现为「切回来画面卡死」. 这是这条路径上的主修 hook.
+        new ActivityResumeThawHook(classLoader);
         new ContentProviderThawHook(classLoader);
         // 服务启动 / 绑定唤醒 (推送 service / 后台任务)
         new ServiceStartHook(classLoader);

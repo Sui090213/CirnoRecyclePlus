@@ -41,11 +41,18 @@ public class ActivityLaunchThawHook {
 
             int launchCount = 0;
             int resultCount = 0;
+            int recentsCount = 0;
             for (Method method : clazz.getDeclaredMethods()) {
                 String name = method.getName();
                 if (name.startsWith("startActivity") && hasIntentParameter(method)) {
                     CakeHooker.hookBefore(method, callback -> handleLaunch(callback.getArgs()));
                     launchCount++;
+                } else if (name.startsWith("startActivityFromRecents") && hasFirstIntParameter(method)) {
+                    // 从「最近任务」点回一个已有任务: 这条路径没有 Intent 参数, 上面那个分支
+                    // 匹配不到. 主修在 ActivityResumeThawHook, 这里是冗余.
+                    CakeHooker.hookBefore(method, callback ->
+                            handleFromRecents(callback.getThisObject(), callback.getArgs()));
+                    recentsCount++;
                 } else if (name.startsWith("sendActivityResult") && hasFirstBinderParameter(method)) {
                     CakeHooker.hookBefore(method, callback -> handleResult(callback.getArgs()));
                     resultCount++;
@@ -53,7 +60,7 @@ public class ActivityLaunchThawHook {
             }
 
             Log.i("Activity 启动前解冻 Hook: " + launchCount + " 个启动方法, "
-                    + resultCount + " 个结果方法");
+                    + resultCount + " 个结果方法, " + recentsCount + " 个最近任务方法");
         } catch (Throwable throwable) {
             Log.e("安装 Activity 启动前解冻 Hook 失败", throwable);
         }
@@ -70,6 +77,72 @@ public class ActivityLaunchThawHook {
     private static boolean hasFirstBinderParameter(Method method) {
         Class<?>[] types = method.getParameterTypes();
         return types.length > 0 && IBinder.class.isAssignableFrom(types[0]);
+    }
+
+    private static boolean hasFirstIntParameter(Method method) {
+        Class<?>[] types = method.getParameterTypes();
+        return types.length > 0 && types[0] == int.class;
+    }
+
+    /**
+     * 「从最近任务恢复一个已有任务」: {@code startActivityFromRecents(int taskId, ...)}.
+     *
+     * <p>这条路径没有 Intent, 只能从 taskId 反查包名: ATMS -> mRootWindowContainer ->
+     * anyTaskForId(taskId) -> realActivity. 反射链任何一环变化都只是「这次没解冻」,
+     * 真正的保障在 {@link ActivityResumeThawHook} 和 FreezerService.reconcile 的兜底.
+     */
+    private static void handleFromRecents(Object atmService, Object[] args) {
+        try {
+            if (atmService == null || args == null || args.length == 0 || !(args[0] instanceof Integer))
+                return;
+            int taskId = (Integer) args[0];
+            String packageName = resolveTaskPackage(atmService, taskId);
+            if (packageName != null && !packageName.isEmpty())
+                FreezerService.temporaryUnfreezeIfFrozenByPackage(packageName, "最近任务切回", 15_000);
+        } catch (Throwable ignored) {
+            // 绝对不能把异常抛回 system_server.
+        }
+    }
+
+    /** 用 taskId 反查任务所属包名; 任何一步失败都返回 null. */
+    private static String resolveTaskPackage(Object atmService, int taskId) {
+        if (taskId <= 0)
+            return null;
+
+        Object container = CakeReflection.getObjectField(atmService, "mRootWindowContainer");
+        if (container == null)
+            container = CakeReflection.getObjectField(atmService, "mStackSupervisor");
+        if (container == null)
+            return null;
+
+        // 方法名/重载在不同版本上不一样: anyTaskForId(int) / anyTaskForId(int, boolean) /
+        // getTask(int). 逐个试, 全都失败也只是这次没解冻.
+        Object task = null;
+        String[] methodNames = {"anyTaskForId", "getTask"};
+        for (String methodName : methodNames) {
+            if (task != null)
+                break;
+            for (Object[] callArgs : new Object[][]{{taskId}, {taskId, false}, {taskId, true}}) {
+                try {
+                    task = CakeReflection.callMethod(container, methodName, callArgs);
+                    if (task != null)
+                        break;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (task == null)
+            return null;
+
+        Object realActivity = CakeReflection.getObjectField(task, "realActivity");
+        if (realActivity instanceof android.content.ComponentName component)
+            return component.getPackageName();
+
+        Object intent = CakeReflection.getObjectField(task, "intent");
+        if (intent instanceof Intent taskIntent && taskIntent.getComponent() != null)
+            return taskIntent.getComponent().getPackageName();
+
+        return null;
     }
 
     private static void handleLaunch(Object[] args) {

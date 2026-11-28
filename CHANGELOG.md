@@ -3,6 +3,53 @@
 本文件只记录 **Cirno Recycle+（二改版）** 相对上游 Cirno 的改动。上游自己的更新记录请见
 [Freezer-Team/Cirno](https://github.com/Freezer-Team/Cirno)。
 
+## v1.7 — 2026-11-28
+
+> 正式版，APK `versionCode=15`、`versionName=1.7`；主模块 `versionCode=17000`。
+> ColorOS OTA 禁用模块保持 `v1.4.1`（按约定不再更新）。
+
+### 新增
+
+- **网速豁免阈值**：应用在后台的网速 ≥ 阈值时跳过这一次冻结，避免打断下载 / 上传。
+  - `GlobalSettings.networkSpeedThresholdKbps`（默认 100 KB/s，0 = 关闭，设置页滑条 0–2048）；
+  - 新增 `NetworkSpeedMonitor`（`TrafficStats` 累计差 ÷ 时间差，同 uid 1 秒限频）；
+  - 读不到统计时**按 uid 降级**（跳过该应用），连续异常才整体停用；
+  - 命中后 **30 秒重排**一次冻结，网速降下来会正常冻结，不会永久漏冻。
+- **豁免项下放给用户**：定位 / 录音 / VPN 从硬编码改为每应用开关
+  （`AppOptions.keepLocation` / `keepRecording` / `keepVpn`，默认 `true` = 与旧版行为一致）。
+- **悬浮底栏**：底栏改为悬浮胶囊（圆角 + 外边距 + 导航栏 inset 去重 + 半透明），
+  并在「设置 → 外观」提供开关可切回原来的贴底样式（两种样式共用同一份 tab 状态）。
+- **应用列表显示内存占用**：名称后显示 `· 128 MB`（`cgroup memory.current`，
+  15 秒采样 + 1 MB 量化，避免状态文件被频繁重写）。
+
+### 修复
+
+- **切回已冻结应用画面卡死**（冻结较久后从最近任务 / 返回手势 / 别的应用切回，画面停在最后一帧）：
+  - 主修：新增 `ActivityResumeThawHook`，hook `ActivityRecord#setState`，
+    状态为 `RESUMING` / `RESUMED` 时按包名解冻（系统侧置位，resume 事务发出前就会触发）；
+  - 冗余：`ActivityLaunchThawHook` 补 hook `startActivityFromRecents`（该路径没有 Intent 参数，
+    之前的匹配条件把它排除了），按 taskId 反查包名；
+  - 兜底：`FreezerService.reconcileLocked` 每 2 秒对齐时，若「应用已可见但仍有冻结进程」立即解冻。
+- **侧滑返回出现两次动画**：详情页跟手位移后，`AnimatedContent` 又跑了一次完整滑出。
+  现在返回方向只淡出不位移；完成手势保留跟手位置到淡出结束，取消手势仍然即时回弹。
+- **前台服务（FGS）风险提示**：应用列表对声明前台服务类型的应用显示黄色角标；
+  开启「参与自动冻结」时弹一次风险提示（说明冻结可能让 WorkManager / JobScheduler 的
+  wakelock 无法释放）。仅提示，不自动豁免。
+- **millet 兼容不再「假成功」**（第三方 ROM 复用原厂内核 / vendor_boot 的场景）：
+  - 内核模块已加载不再算 ACTIVE，只认用户态 Greeze 服务 / persist 属性，消除误报；
+  - 识别 `/proc/modules` 里的 `[permanent]`，不再做必然失败的 `rmmod`，也不再每次开机刷
+    「暂时无法卸载」的误导日志；
+  - persist 属性只在当前确实存在时才写入，不再凭空创建 `persist.sys.gz.enable` 等属性；
+  - 系统分区里找不到 `millet_core.ko`（ramdisk 加载）时如实返回「不适用」，
+    安装日志 / App 文案不再宣称「已启用兼容模式」，新增 `EFFECTIVE` / `KERNEL_PERMANENT` /
+    `OVERLAY_PRESENT` 状态输出。
+
+### 其他
+
+- 运行时状态文件新增 `memoryBytes` / `networkSpeedBps` 字段；网速不进内容签名，
+  避免「有流量就每 2 秒重写整份 JSON」。
+- 内存 / 网速采样缓存增加了过期清理，避免应用卸载后记录无限堆积。
+
 ## v1.5-beta — 2026-11-14（测试版，未发布）
 
 > 仅供测试：本版本不发布 Release、不更新 `update.json`。

@@ -26,6 +26,7 @@ object AppPrefs {
     private const val KEY_LAST_UPDATE_CHECK = "last_update_check"
     private const val KEY_BACKGROUND_FIRST = "sort_background_first"
     private const val KEY_SHOW_INACTIVE_PROCESSES = "show_inactive_processes"
+    private const val KEY_FLOATING_BOTTOM_BAR = "floating_bottom_bar"
     private const val KEY_BG_ENABLED = "background_enabled"
     private const val KEY_BG_ALPHA = "background_alpha"
     private const val KEY_BG_DIM = "background_dim"
@@ -60,6 +61,10 @@ object AppPrefs {
 
     /** 应用面板的进程列表显示「未运行 / 未活动的已声明进程」. */
     var showInactiveProcesses by mutableStateOf(true)
+        private set
+
+    /** 底栏使用悬浮胶囊样式 (true) 还是原来的全宽贴底样式 (false). */
+    var floatingBottomBar by mutableStateOf(true)
         private set
 
     /** 是否显示自定义背景 (图片 / 内置渐变). */
@@ -105,6 +110,7 @@ object AppPrefs {
         autoCheckUpdate = p.getBoolean(KEY_AUTO_UPDATE, true)
         sortBackgroundFirst = p.getBoolean(KEY_BACKGROUND_FIRST, true)
         showInactiveProcesses = p.getBoolean(KEY_SHOW_INACTIVE_PROCESSES, true)
+        floatingBottomBar = p.getBoolean(KEY_FLOATING_BOTTOM_BAR, true)
         backgroundEnabled = p.getBoolean(KEY_BG_ENABLED, false)
         backgroundAlpha = p.getFloat(KEY_BG_ALPHA, 0.55f).coerceIn(0.05f, 1f)
         backgroundDim = p.getFloat(KEY_BG_DIM, 0.20f).coerceIn(0f, 0.8f)
@@ -153,6 +159,14 @@ object AppPrefs {
             return
         showInactiveProcesses = enabled
         edit { it.putBoolean(KEY_SHOW_INACTIVE_PROCESSES, enabled) }
+    }
+
+    /** 切换底栏样式 (悬浮胶囊 / 经典贴底); 首页会立即重组. */
+    fun updateFloatingBottomBar(enabled: Boolean) {
+        if (floatingBottomBar == enabled)
+            return
+        floatingBottomBar = enabled
+        edit { it.putBoolean(KEY_FLOATING_BOTTOM_BAR, enabled) }
     }
 
     fun updateBackgroundEnabled(enabled: Boolean) {

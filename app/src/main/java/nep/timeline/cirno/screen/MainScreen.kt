@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
+import android.text.format.Formatter
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -21,11 +22,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -146,6 +150,8 @@ fun MainScreen() {
     var updateInfo by remember { mutableStateOf<UpdateChecker.UpdateInfo?>(null) }
     var runtime by remember { mutableStateOf<RuntimeState?>(null) }
     var backProgress by remember { mutableFloatStateOf(0f) }
+    // FGS 静态检测索引: packageName -> FgsClassifier 等级; 列表项只读这张表, 不再各自查 PackageManager.
+    var fgsLevels by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -207,17 +213,38 @@ fun MainScreen() {
         }
     }
 
+    // FGS 角标数据: 列表加载完后在 IO 线程一次性整表建索引 (结果进 FgsClassifier 缓存),
+    // 之后再进详情页 / 长按面板都是 O(1) 命中, 不会在主线程查 PackageManager.
+    LaunchedEffect(apps.value) {
+        val list = apps.value
+        if (list.isEmpty())
+            return@LaunchedEffect
+        val levels = withContext(Dispatchers.IO) {
+            FgsClassifier.preload(context.packageManager, list.map { it.packageName })
+        }
+        fgsLevels = levels
+    }
+
     // 返回手势: 详情页会跟着手指进度往右移动 (Android 13+ 的预测性返回)，
     // 松手取消就弹回，完成才真正切回上一页；设置 / 关于页返回软件列表.
     PredictiveBackHandler(enabled = detail != null || tab != MainTab.APPS) { progress ->
+        var completed = false
         try {
             progress.collect { backProgress = it.progress.coerceIn(0f, 1f) }
+            completed = true
             when {
                 detail != null -> detail = null
-                tab != MainTab.APPS -> tab = MainTab.APPS
+                tab != MainTab.APPS -> {
+                    tab = MainTab.APPS
+                    backProgress = 0f
+                }
             }
         } finally {
-            backProgress = 0f
+            // 手势取消: 位移立刻归零, 详情页弹回原位.
+            // 手势完成: 保留跟手位移不动, 让详情页在 AnimatedContent 的淡出过渡里停在手指
+            // 松开的位置, 不会再叠加第二次位移; 下次点开应用时会把 backProgress 归零.
+            if (!completed)
+                backProgress = 0f
         }
     }
 
@@ -228,8 +255,9 @@ fun MainScreen() {
                 (slideInHorizontally { it } + fadeIn()) togetherWith
                     (slideOutHorizontally { -it / 4 } + fadeOut())
             } else {
-                (slideInHorizontally { -it / 4 } + fadeIn()) togetherWith
-                    (slideOutHorizontally { it } + fadeOut())
+                // 返回时详情页已经跟着手势位移过了 (PredictiveBackHandler -> backProgress),
+                // 这里再 slideOut 会叠加成两段位移. 所以退出只淡出、不再做水平位移.
+                (slideInHorizontally { -it / 4 } + fadeIn()) togetherWith fadeOut()
             }
         },
         label = "detail"
@@ -250,8 +278,11 @@ fun MainScreen() {
                     runtime = runtime,
                     rootOk = rootOk.value,
                     configOk = configOk.value,
+                    fgsLevels = fgsLevels,
                     stateHolder = tabsStateHolder,
                     onOpenApp = { info ->
+                        // 上一次返回手势留下的 backProgress 必须归零, 否则新详情页一进来就是偏移状态.
+                        backProgress = 0f
                         detail = AppDetailTarget(
                             appName = appLabels[info.packageName] ?: info.packageName,
                             packageName = info.packageName,
@@ -310,6 +341,7 @@ private fun MainTabs(
     runtime: RuntimeState?,
     rootOk: Boolean,
     configOk: Boolean,
+    fgsLevels: Map<String, Int>,
     stateHolder: SaveableStateHolder,
     onOpenApp: (ApplicationInfo) -> Unit,
     onLongPressApp: (ApplicationInfo) -> Unit,
@@ -361,6 +393,7 @@ private fun MainTabs(
                         appLabels = appLabels,
                         searchQuery = searchQuery,
                         runtime = runtime,
+                        fgsLevels = fgsLevels,
                         onOpenApp = onOpenApp,
                         onLongPressApp = onLongPressApp,
                     )
@@ -458,7 +491,7 @@ private fun MainHeader(
     }
 }
 
-/** 底栏：模块名称 + 激活状态 + 三个页面入口. */
+/** 底栏：模块名称 + 激活状态 + 三个页面入口. 外观由 [AppPrefs.floatingBottomBar] 决定. */
 @Composable
 private fun BottomDock(
     tab: MainTab,
@@ -466,6 +499,22 @@ private fun BottomDock(
     rootOk: Boolean,
     configOk: Boolean,
     runtime: RuntimeState?,
+) {
+    // 两种样式共用同一份 tab 状态 (都从 MainScreen 传下来), 切换样式不会丢页面 / 滚动位置.
+    if (AppPrefs.floatingBottomBar) {
+        FloatingDock(tab, onTabChange, rootOk, configOk, runtime)
+    } else {
+        ClassicBottomDock(tab, onTabChange, rootOk, configOk, runtime)
+    }
+}
+
+/** 底栏顶部那行「模块名 + 激活状态 + 版本号」, 经典 / 悬浮样式共用. */
+@Composable
+private fun DockStatusRow(
+    rootOk: Boolean,
+    configOk: Boolean,
+    runtime: RuntimeState?,
+    modifier: Modifier = Modifier,
 ) {
     val active = rootOk && configOk && runtime != null
     val dotColor = when {
@@ -480,60 +529,128 @@ private fun BottomDock(
         else -> "未激活（需要 root）"
     }
 
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = stringResource(R.string.app_name),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .background(dotColor, CircleShape)
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = statusText,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = "v" + BuildConfig.VERSION_NAME,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/** 三个页面入口; 经典 / 悬浮底栏共用同一份点击逻辑. */
+@Composable
+private fun RowScope.DockNavItems(tab: MainTab, onTabChange: (MainTab) -> Unit) {
+    MainTab.entries.forEach { item ->
+        NavigationBarItem(
+            selected = tab == item,
+            onClick = { onTabChange(item) },
+            icon = { Icon(item.icon, contentDescription = item.label) },
+            label = { Text(item.label) },
+            colors = NavigationBarItemDefaults.colors(
+                selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                selectedTextColor = MaterialTheme.colorScheme.primary,
+                indicatorColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+            )
+        )
+    }
+}
+
+/** 经典贴底样式: 全宽 Surface + 状态行 + Material3 NavigationBar (保持原有外观). */
+@Composable
+private fun ClassicBottomDock(
+    tab: MainTab,
+    onTabChange: (MainTab) -> Unit,
+    rootOk: Boolean,
+    configOk: Boolean,
+    runtime: RuntimeState?,
+) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         shadowElevation = 8.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .background(dotColor, CircleShape)
-                )
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1
-                )
-                Text(
-                    text = "v" + BuildConfig.VERSION_NAME,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            DockStatusRow(
+                rootOk = rootOk,
+                configOk = configOk,
+                runtime = runtime,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 2.dp)
+            )
             NavigationBar(
                 containerColor = Color.Transparent,
                 tonalElevation = 0.dp
             ) {
-                MainTab.entries.forEach { item ->
-                    NavigationBarItem(
-                        selected = tab == item,
-                        onClick = { onTabChange(item) },
-                        icon = { Icon(item.icon, contentDescription = item.label) },
-                        label = { Text(item.label) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                            indicatorColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
-                        )
-                    )
+                DockNavItems(tab, onTabChange)
+            }
+        }
+    }
+}
+
+/**
+ * 悬浮胶囊样式: 28dp 圆角 + 外边距 + 导航栏 inset 内边距, 半透明背景.
+ *
+ * <p>外面已经加了 [navigationBarsPadding], 所以 [NavigationBar] 的 windowInsets 必须清零,
+ * 否则导航栏高度会被算两遍. 胶囊四周留出的透明区域让背景图 / 壁纸透出来, 形成悬浮效果.
+ */
+@Composable
+private fun FloatingDock(
+    tab: MainTab,
+    onTabChange: (MainTab) -> Unit,
+    rootOk: Boolean,
+    configOk: Boolean,
+    runtime: RuntimeState?,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
+            tonalElevation = 3.dp,
+            shadowElevation = 12.dp
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                DockStatusRow(
+                    rootOk = rootOk,
+                    configOk = configOk,
+                    runtime = runtime,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp)
+                )
+                NavigationBar(
+                    containerColor = Color.Transparent,
+                    tonalElevation = 0.dp,
+                    windowInsets = WindowInsets(0, 0, 0, 0)
+                ) {
+                    DockNavItems(tab, onTabChange)
                 }
             }
         }
@@ -549,6 +666,7 @@ private fun AppsTab(
     appLabels: Map<String, String>,
     searchQuery: String,
     runtime: RuntimeState?,
+    fgsLevels: Map<String, Int>,
     onOpenApp: (ApplicationInfo) -> Unit,
     onLongPressApp: (ApplicationInfo) -> Unit,
 ) {
@@ -620,7 +738,13 @@ private fun AppsTab(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                // 悬浮底栏下方多留一点空白: Scaffold 已经为底栏预留了高度, 这里只是让最后一项不贴着胶囊.
+                contentPadding = PaddingValues(
+                    start = 8.dp,
+                    top = 6.dp,
+                    end = 8.dp,
+                    bottom = if (AppPrefs.floatingBottomBar) 12.dp else 6.dp
+                )
             ) {
                 items(
                     items = sortedApps,
@@ -633,6 +757,7 @@ private fun AppsTab(
                         packageManager = packageManager,
                         runtimeAvailable = runtime != null,
                         appState = runtimeIndex[runtimeKey(appInfo.packageName, userId)],
+                        fgsLevel = fgsLevels[appInfo.packageName] ?: FgsClassifier.LEVEL_NONE,
                         onOpen = { onOpenApp(appInfo) },
                         onLongPress = { onLongPressApp(appInfo) },
                     )
@@ -650,6 +775,7 @@ private fun AppItem(
     packageManager: PackageManager,
     runtimeAvailable: Boolean,
     appState: AppRuntimeState?,
+    fgsLevel: Int,
     onOpen: () -> Unit,
     onLongPress: () -> Unit,
 ) {
@@ -664,10 +790,17 @@ private fun AppItem(
         }
     }
 
+    val context = LocalContext.current
     val userId = PKGUtils.getUserId(appInfo.uid)
     val white = AppConfigs.isWhiteApp(appInfo.packageName, userId)
     val googleProtected = CommonConstants.isGoogleFamily(appInfo.packageName) &&
         !AppConfigs.getOptions(appInfo.packageName, userId).allowFreezeGoogle
+
+    // 内存: system_server 约 15 秒采样一次并量化到 1 MB; 0 表示读不到, 不显示.
+    val memoryBytes = appState?.memoryBytes ?: 0L
+    val memoryLabel = remember(memoryBytes) {
+        if (memoryBytes > 0) Formatter.formatShortFileSize(context, memoryBytes) else null
+    }
 
     Row(
         modifier = Modifier
@@ -698,16 +831,33 @@ private fun AppItem(
         }
         Spacer(modifier = Modifier.width(8.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = (if (white) "(白名单) " else "") +
-                    (if (googleProtected) "(Google 保护) " else "") + appName,
-                style = MaterialTheme.typography.titleMedium,
-                color = when {
-                    white -> Color(0xFF4CAF50)
-                    googleProtected -> Color(0xFFFFA000)
-                    else -> Color.Unspecified
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = (if (white) "(白名单) " else "") +
+                        (if (googleProtected) "(Google 保护) " else "") + appName,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = when {
+                        white -> Color(0xFF4CAF50)
+                        googleProtected -> Color(0xFFFFA000)
+                        else -> Color.Unspecified
+                    },
+                    modifier = Modifier.weight(1f, fill = false),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                // 名字后追加内存占用; 长名字会先换行 / 挤占, 内存和 FGS 角标始终可见.
+                memoryLabel?.let { label ->
+                    Text(
+                        text = "· " + label,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 6.dp),
+                        maxLines = 1
+                    )
                 }
-            )
+                if (fgsLevel >= FgsClassifier.LEVEL_MEDIUM)
+                    FgsBadge()
+            }
             Text(
                 text = (if (userId == 0) "" else "$userId#") + appInfo.packageName,
                 style = MaterialTheme.typography.bodySmall
@@ -717,6 +867,27 @@ private fun AppItem(
                 runtimeAvailable = runtimeAvailable,
             )
         }
+    }
+}
+
+/**
+ * 前台服务 (FGS) 中档角标: 只说明 manifest 里声明了 FGS, 不代表运行时真的在跑前台服务.
+ *
+ * <p>强档检测 (运行时 startForeground) 本轮不做, 见 [FgsClassifier] 的说明.
+ */
+@Composable
+private fun FgsBadge() {
+    Box(
+        modifier = Modifier
+            .padding(start = 6.dp)
+            .background(Color(0xFFFFA000).copy(alpha = 0.16f), RoundedCornerShape(4.dp))
+            .padding(horizontal = 4.dp, vertical = 1.dp)
+    ) {
+        Text(
+            text = "FGS",
+            style = MaterialTheme.typography.labelSmall,
+            color = Color(0xFFFFA000)
+        )
     }
 }
 

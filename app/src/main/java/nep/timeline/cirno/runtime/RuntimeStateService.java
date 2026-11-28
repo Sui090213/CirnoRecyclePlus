@@ -8,6 +8,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import nep.timeline.cirno.CommonConstants;
@@ -17,8 +19,10 @@ import nep.timeline.cirno.configs.settings.AppOptions;
 import nep.timeline.cirno.entity.AppRecord;
 import nep.timeline.cirno.entity.AppState;
 import nep.timeline.cirno.log.Log;
+import nep.timeline.cirno.memory.CgroupMemory;
 import nep.timeline.cirno.services.AppService;
 import nep.timeline.cirno.services.FreezerService;
+import nep.timeline.cirno.services.NetworkSpeedMonitor;
 import nep.timeline.cirno.threads.Handlers;
 import nep.timeline.cirno.utils.ProcessStat;
 import nep.timeline.cirno.utils.RWUtils;
@@ -48,6 +52,32 @@ public final class RuntimeStateService {
     /** 操作序号允许比当前时间戳大多少: 超过说明文件被手改成非法值 / long 溢出. */
     private static final long MAX_ACTION_SEQ_FUTURE_MS = 10L * 366L * 24L * 3600L * 1000L;
 
+    /**
+     * cgroup 内存采样间隔 (毫秒).
+     *
+     * <p>状态文件靠「内容签名」判断要不要重写: 精确到 KB 的 {@code memory.current} 每 2 秒都在
+     * 抖动, 会让签名每 2 秒都变, 磁盘写入量翻好几倍. 15 秒一次的粗粒度数据对界面展示足够了.
+     */
+    private static final long MEMORY_SAMPLE_INTERVAL_MS = 15_000L;
+
+    /** 内存采样量化单位: 1 MB. 几十 KB 的抖动不值得单独写一次状态文件. */
+    private static final long MEMORY_SAMPLE_QUANTUM_BYTES = 1024L * 1024L;
+
+    /** 状态文件里网速的量化单位: 1 KB/s (理由同内存, 见 buildAppState 里的注释). */
+    private static final long NETWORK_SPEED_QUANTUM_BPS = 1024L;
+
+    /** 计算签名时用的空网速数组, 避免每次 tick 都 new 一个 0 长度数组. */
+    private static final long[] EMPTY_SPEEDS = new long[0];
+
+    /** 内存采样缓存: 「包名#用户」 -> 上次采样结果. 只缓存有存活进程的应用, 数量很小. */
+    private static final Map<String, MemorySample> MEMORY_SAMPLES = new ConcurrentHashMap<>();
+    /** 内存采样缓存超过这个数量时清理一次过期项 (防止卸载应用的记录无限堆积). */
+    private static final int MEMORY_SAMPLE_CACHE_MAX = 256;
+    /** 内存采样缓存项的最长保留时间: 超过就认为对应应用已经不在运行. */
+    private static final long MEMORY_SAMPLE_CACHE_TTL_MS = 60_000L;
+    /** 读不到 cgroup 内存时只提示一次 (部分内核没开 memory 控制器, 属于正常情况). */
+    private static boolean memorySampleFailedLogged;
+
     private static final AtomicBoolean STARTED = new AtomicBoolean(false);
 
     /** 上一次写入的状态内容 (不含 updatedAtMs, 用于判断是否有变化). */
@@ -59,6 +89,8 @@ public final class RuntimeStateService {
     private static boolean writeFailedLogged;
     /** 读取 RuntimeActions.json 失败时只提示一次 (调用方每 2 秒轮询, 不能刷屏日志). */
     private static boolean actionsReadFailedLogged;
+    /** 网速采样抛异常时只提示一次 (正常情况下 NetworkSpeedMonitor 自己会降级, 不应该走到这里). */
+    private static boolean networkSampleFailedLogged;
 
     private RuntimeStateService() {
     }
@@ -141,8 +173,13 @@ public final class RuntimeStateService {
         long now = SystemClock.elapsedRealtime();
 
         // 先算「去掉时间戳后的内容」作为签名: 只要状态没变, 就不必每 2 秒写一次文件.
+        // 网速也必须排除在签名之外: 只要有后台流量, 量化后的值几乎每 2 秒都在变, 放进签名
+        // 会让整份 JSON 每 2 秒重写一次 (原本 10 秒心跳退化成 2 秒), 而界面并不展示这个值.
+        // 做法是「临时清零 -> 算签名 -> 还原」, 写文件时仍然带真实值 (最多滞后一个心跳).
+        long[] speeds = detachNetworkSpeeds(state);
         state.updatedAtMs = 0L;
         String signature = RuntimeFiles.gson().toJson(state);
+        attachNetworkSpeeds(state, speeds);
 
         boolean changed = !signature.equals(lastSignature);
         boolean heartbeat = now - lastWriteElapsedMs >= HEARTBEAT_MS;
@@ -157,6 +194,39 @@ public final class RuntimeStateService {
         } else if (!writeFailedLogged) {
             writeFailedLogged = true;
             Log.w("写入运行时状态失败, 界面可能无法显示冻结状态: " + RuntimeFiles.STATE_FILE);
+        }
+    }
+
+    /**
+     * 计算状态签名前把每个应用的网速临时清零, 返回原值, 供 {@link #attachNetworkSpeeds} 还原.
+     *
+     * <p>网速是唯一一个「只要有流量就每 2 秒都变」的字段, 放进签名会让状态文件每 2 秒重写一次;
+     * 界面目前不展示它, 所以只让它随心跳 (10 秒) 更新就够了.
+     */
+    private static long[] detachNetworkSpeeds(RuntimeState state) {
+        if (state.apps == null || state.apps.isEmpty())
+            return EMPTY_SPEEDS;
+
+        long[] speeds = new long[state.apps.size()];
+        for (int index = 0; index < speeds.length; index++) {
+            AppRuntimeState app = state.apps.get(index);
+            if (app == null)
+                continue;
+            speeds[index] = app.networkSpeedBps;
+            app.networkSpeedBps = 0L;
+        }
+        return speeds;
+    }
+
+    /** 把 {@link #detachNetworkSpeeds} 清零过的网速还原回状态对象. */
+    private static void attachNetworkSpeeds(RuntimeState state, long[] speeds) {
+        if (speeds.length == 0 || state.apps == null)
+            return;
+        int count = Math.min(speeds.length, state.apps.size());
+        for (int index = 0; index < count; index++) {
+            AppRuntimeState app = state.apps.get(index);
+            if (app != null)
+                app.networkSpeedBps = speeds[index];
         }
     }
 
@@ -252,8 +322,119 @@ public final class RuntimeStateService {
             app.recording = appState.isRecording();
             app.vpn = appState.isVpn();
             app.overlay = appState.isOverlay();
+            // 网速: 跟着 2 秒 tick 采样 (NetworkSpeedMonitor 内部限频到每秒一次), 结果写回
+            // AppState, 这样状态文件显示的值和冻结判断用的值是同一份, 不会对不上.
+            // 写进状态文件前量化到 1 KB/s: 精确字节/秒会让「去掉时间戳的内容签名」只要有
+            // 后台流量就每 2 秒变一次, 磁盘写入量翻几倍; 界面也只展示到 KB 级.
+            app.networkSpeedBps = quantizeNetworkSpeed(sampleNetworkSpeed(appState, appRecord.getUid()));
         }
+        // 内存: 15 秒限频 + 量化到 1 MB, 避免状态文件签名每 2 秒都变 (见 MEMORY_SAMPLE_INTERVAL_MS).
+        // 注意这里在 live == 0 提前返回之后, 不会为「没在运行的应用」多做一次 IO.
+        app.memoryBytes = sampleMemoryBytes(appRecord);
         return app;
+    }
+
+    /**
+     * 状态文件里展示用的网速量化: 取整到 1 KB/s, 不足 1 KB/s 归 0.
+     *
+     * <p>只影响「写给别人看的那份 JSON」, {@link AppState} 里仍然是精确值, 冻结判断不受影响.
+     */
+    private static long quantizeNetworkSpeed(long bps) {
+        if (bps < NETWORK_SPEED_QUANTUM_BPS)
+            return 0L;
+        return (bps / NETWORK_SPEED_QUANTUM_BPS) * NETWORK_SPEED_QUANTUM_BPS;
+    }
+
+    /**
+     * 采样网络速率并写回 {@link AppState}.
+     *
+     * <p>包一层 try/catch: 采样实现 (TrafficStats) 在个别 ROM 上会抛异常, 而这段代码跑在
+     * system_server 里 —— 任何新增采样都不允许把 system_server 带崩, 失败只记一次日志.
+     *
+     * @return 字节/秒; 失败时返回 AppState 里上一次的值 (可能是 0)
+     */
+    private static long sampleNetworkSpeed(AppState appState, int uid) {
+        try {
+            NetworkSpeedMonitor.sampleInto(appState, uid);
+        } catch (Throwable throwable) {
+            if (!networkSampleFailedLogged) {
+                networkSampleFailedLogged = true;
+                Log.w("采样网络速率失败, 已跳过: " + throwable);
+            }
+        }
+        return appState.getNetworkSpeedBps();
+    }
+
+    /**
+     * 读取应用 cgroup 内存 (字节), 带 15 秒限频与 1 MB 量化.
+     *
+     * <p>为什么限频: {@code CgroupMemory.getCurrentBytes} 要读一次
+     * {@code /sys/fs/cgroup/.../memory.current}, 数值每 2 秒都在小幅抖动. 状态文件是靠
+     * 「去掉时间戳后的内容签名」决定要不要重写的, 精确值会让签名每次都变, 磁盘写入量翻几倍;
+     * 界面只需要「大概占了多少内存」, 15 秒 + 1 MB 的粒度完全够用.
+     *
+     * <p>为什么缓存放在静态 Map: 状态服务是进程级单例, tick 串行执行, 不需要也不应该用
+     * Handler 或额外线程去刷这个值.
+     *
+     * @return 字节数; 0 表示未知 (读不到 / 内核没有开启 memory 控制器)
+     */
+    private static long sampleMemoryBytes(AppRecord appRecord) {
+        String key = appRecord.getPackageName() + "#" + appRecord.getUserId();
+        long now = SystemClock.elapsedRealtime();
+
+        MemorySample cached = MEMORY_SAMPLES.get(key);
+        if (cached != null) {
+            long age = now - cached.sampledAtMs;
+            if (age >= 0L && age < MEMORY_SAMPLE_INTERVAL_MS)
+                return cached.bytes;
+        }
+
+        long bytes;
+        try {
+            bytes = CgroupMemory.getCurrentBytes(appRecord.getUid());
+        } catch (Throwable throwable) {
+            bytes = -1L;
+            logMemorySampleFailedOnce("读取应用 cgroup 内存失败, 已跳过: " + throwable);
+        }
+
+        if (bytes < 0L) {
+            logMemorySampleFailedOnce("读不到应用 cgroup 的 memory.current (内核可能没有开启 memory 控制器), "
+                    + "界面将不显示内存占用");
+            // 缓存一个「未知」值, 15 秒内不再重复读文件; 之后仍然会重试 (cgroup 目录可能晚出现).
+            MEMORY_SAMPLES.put(key, new MemorySample(now, 0L));
+            return 0L;
+        }
+
+        // 向下取整到 1 MB: 512 KB 的应用显示 0 (未知), 这是刻意的取舍 —— 状态文件越小越省写入.
+        long quantized = (bytes / MEMORY_SAMPLE_QUANTUM_BYTES) * MEMORY_SAMPLE_QUANTUM_BYTES;
+        MEMORY_SAMPLES.put(key, new MemorySample(now, quantized));
+        purgeStaleMemorySamples(now);
+        return quantized;
+    }
+
+    /**
+     * 清掉过期 / 超量的内存采样缓存.
+     *
+     * <p>应用被卸载或长期不运行时, 它的缓存项再也不会被访问; 只增不减的 Map 会随着安装列表
+     * 变化慢慢变大. 每轮只做一次 O(n) 扫描, 且只在「缓存超过阈值」或「有过期项」时才动手.
+     */
+    private static void purgeStaleMemorySamples(long now) {
+        if (MEMORY_SAMPLES.isEmpty())
+            return;
+        if (MEMORY_SAMPLES.size() <= MEMORY_SAMPLE_CACHE_MAX)
+            return;
+        MEMORY_SAMPLES.entrySet().removeIf(entry -> {
+            MemorySample sample = entry.getValue();
+            return sample == null || now - sample.sampledAtMs > MEMORY_SAMPLE_CACHE_TTL_MS;
+        });
+    }
+
+    /** 内存采样失败只提示一次: 每 2 秒刷一行日志没有任何意义. */
+    private static void logMemorySampleFailedOnce(String message) {
+        if (memorySampleFailedLogged)
+            return;
+        memorySampleFailedLogged = true;
+        Log.w(message);
     }
 
     private static boolean writeState(RuntimeState state) {
@@ -421,12 +602,18 @@ public final class RuntimeStateService {
                 return "应用正在显示悬浮窗, 已阻止冻结: " + name;
             if (appState.isAudio() && options.keepAudio)
                 return "应用正在后台播放音频, 按设置不冻结: " + name;
-            if (!forceGoogle && appState.isRecording())
-                return "应用正在录音, 已跳过: " + name;
-            if (!forceGoogle && appState.isLocation())
-                return "应用正在使用定位, 已跳过: " + name;
-            if (!forceGoogle && appState.isVpn())
-                return "应用正在使用 VPN, 已跳过: " + name;
+            // 定位 / 录音 / VPN 保护以前是写死的, 现在跟自动冻结一样按应用选项控制
+            // (默认 true, 老配置行为不变); 允许冻结 Google 服务时仍然跳过这三项.
+            if (!forceGoogle && appState.isRecording() && options.keepRecording)
+                return "应用正在录音, 按设置不冻结: " + name;
+            if (!forceGoogle && appState.isLocation() && options.keepLocation)
+                return "应用正在使用定位, 按设置不冻结: " + name;
+            if (!forceGoogle && appState.isVpn() && options.keepVpn)
+                return "应用正在使用 VPN, 按设置不冻结: " + name;
+            // 网速豁免: 与自动冻结共用同一套判断, 避免出现「自动冻结会延后、手动冻结却把下载打断」.
+            if (FreezerService.isNetworkSpeedExempt(options, appState))
+                return "应用网速 " + (appState.getNetworkSpeedBps() / 1024L) + " KB/s 达到阈值 "
+                        + FreezerService.getNetworkSpeedThresholdKbps() + " KB/s, 按设置跳过冻结: " + name;
         }
 
         FreezerService.freezer(appRecord);
@@ -474,12 +661,17 @@ public final class RuntimeStateService {
                 return "应用正在显示悬浮窗, 已阻止冻结进程 " + pid;
             if (appState.isAudio() && options.keepAudio)
                 return "应用正在后台播放音频, 按设置不冻结进程 " + pid;
-            if (!forceGoogle && appState.isRecording())
-                return "应用正在录音, 已阻止冻结进程 " + pid;
-            if (!forceGoogle && appState.isLocation())
-                return "应用正在使用定位, 已阻止冻结进程 " + pid;
-            if (!forceGoogle && appState.isVpn())
-                return "应用正在使用 VPN, 已阻止冻结进程 " + pid;
+            // 与 freezeApp 保持一致: 三项保护改为按应用选项控制.
+            if (!forceGoogle && appState.isRecording() && options.keepRecording)
+                return "应用正在录音, 按设置不冻结进程 " + pid;
+            if (!forceGoogle && appState.isLocation() && options.keepLocation)
+                return "应用正在使用定位, 按设置不冻结进程 " + pid;
+            if (!forceGoogle && appState.isVpn() && options.keepVpn)
+                return "应用正在使用 VPN, 按设置不冻结进程 " + pid;
+            // 网速豁免: 与自动冻结共用同一套判断.
+            if (FreezerService.isNetworkSpeedExempt(options, appState))
+                return "应用网速 " + (appState.getNetworkSpeedBps() / 1024L) + " KB/s 达到阈值 "
+                        + FreezerService.getNetworkSpeedThresholdKbps() + " KB/s, 按设置跳过冻结进程 " + pid;
         }
 
         ProcessRecord target = findProcess(appRecord, pid);
@@ -549,5 +741,16 @@ public final class RuntimeStateService {
                 return processRecord;
         }
         return null;
+    }
+
+    /** 一次 cgroup 内存采样的结果: 采样时刻 (elapsedRealtime) 与量化后的字节数. */
+    private static final class MemorySample {
+        private final long sampledAtMs;
+        private final long bytes;
+
+        private MemorySample(long sampledAtMs, long bytes) {
+            this.sampledAtMs = sampledAtMs;
+            this.bytes = bytes;
+        }
     }
 }

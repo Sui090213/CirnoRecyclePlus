@@ -26,6 +26,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,13 +44,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nep.timeline.cirno.BuildConfig
+import nep.timeline.cirno.GlobalVars
 import nep.timeline.cirno.client.AppPrefs
 import nep.timeline.cirno.client.MilletControl
+import nep.timeline.cirno.configs.ConfigManager
+import nep.timeline.cirno.configs.ConfigWriter
+import nep.timeline.cirno.configs.settings.GlobalSettings
 import nep.timeline.cirno.ui.ThemeMode
+import kotlin.math.roundToInt
+
+/** 网速豁免阈值滑条上限 (KB/s). 更大阈值基本等于「有流量就不冻结」, 没有实际意义. */
+private const val MAX_NETWORK_SPEED_THRESHOLD_KBPS = 2048
 
 /** 自定义主题色的预设色块 (ARGB). */
 private val THEME_COLORS = listOf(
@@ -97,6 +107,15 @@ fun AppearanceSettingsCard() {
             subtitle = "从系统壁纸取色, 需要 Android 12+; 打开后自定义主题色不生效",
             checked = AppPrefs.monetEnabled,
             onCheckedChange = { AppPrefs.updateMonetEnabled(it) }
+        )
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+        SettingsSwitchRow(
+            title = "悬浮底栏",
+            subtitle = "底部导航栏改成圆角悬浮胶囊样式；关闭后恢复经典的全宽贴底底栏",
+            checked = AppPrefs.floatingBottomBar,
+            onCheckedChange = { AppPrefs.updateFloatingBottomBar(it) }
         )
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
@@ -258,6 +277,145 @@ fun GeneralSettingsCard(
             checked = AppPrefs.showInactiveProcesses,
             onCheckedChange = { AppPrefs.updateShowInactiveProcesses(it) }
         )
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+        NetworkSpeedThresholdSection()
+    }
+}
+
+/**
+ * 网速豁免的全局阈值 (KB/s): 后台速率 >= 阈值时跳过这一次冻结, 0 = 关闭.
+ *
+ * <p>写在 `GlobalSettings.networkSpeedThresholdKbps` 里, 写入通道和内存设置页完全一致:
+ * [ConfigWriter] 单线程写队列 + [ConfigWriter.LOCK] 读写锁, 不会和 system_server 的配置
+ * 热重载或其他页面的写入互相覆盖. 读不到配置 (没有 root) 时控件置灰, 不影响其他卡片.
+ */
+@Composable
+private fun NetworkSpeedThresholdSection() {
+    var loaded by remember { mutableStateOf(false) }
+    var rootOk by remember { mutableStateOf(false) }
+    var writesLocked by remember { mutableStateOf(false) }
+    var threshold by remember { mutableStateOf(GlobalSettings.DEFAULT_NETWORK_SPEED_THRESHOLD_KBPS) }
+    // 滑条拖动时用 Float 状态, 松手才量化成 10 的倍数并落盘, 避免拖动过程疯狂写文件.
+    var sliderValue by remember { mutableStateOf(threshold.toFloat()) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var messageIsError by remember { mutableStateOf(false) }
+
+    fun quantize(value: Float): Int =
+        ((value / 10f).roundToInt() * 10).coerceIn(0, MAX_NETWORK_SPEED_THRESHOLD_KBPS)
+
+    LaunchedEffect(Unit) {
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                if (!Shell.getShell().isRoot) {
+                    null
+                } else {
+                    // 和写队列 / 内存设置页拿同一把锁, 避免读到「已经排队但还没落盘」的旧配置.
+                    synchronized(ConfigWriter.LOCK) { ConfigManager.manager.readConfigSU() }
+                    GlobalVars.globalSettings?.networkSpeedThresholdKbps
+                        ?: GlobalSettings.DEFAULT_NETWORK_SPEED_THRESHOLD_KBPS
+                }
+            }.getOrNull()
+        }
+        if (result == null) {
+            rootOk = false
+            message = "读取网速阈值失败：需要 root 权限"
+            messageIsError = true
+        } else {
+            rootOk = true
+            writesLocked = GlobalVars.configCorrupted
+            threshold = result.coerceIn(0, MAX_NETWORK_SPEED_THRESHOLD_KBPS)
+            sliderValue = threshold.toFloat()
+            loaded = true
+            if (writesLocked) {
+                message = "配置文件损坏，写入已锁定；请先到「内存回收设置」页确认覆盖"
+                messageIsError = true
+            }
+        }
+    }
+
+    fun persist(value: Int) {
+        message = null
+        ConfigWriter.submit {
+            val ok = runCatching {
+                synchronized(ConfigWriter.LOCK) {
+                    val global = GlobalVars.globalSettings
+                        ?: GlobalSettings().also { GlobalVars.globalSettings = it }
+                    global.networkSpeedThresholdKbps = value
+                    ConfigManager.manager.saveConfigSU()
+                }
+            }.getOrDefault(false)
+            if (ok) {
+                message = if (value <= 0) "已关闭网速豁免" else "阈值已保存：$value KB/s"
+                messageIsError = false
+            } else {
+                message = "保存阈值失败: 请检查 root 权限或查看日志"
+                messageIsError = true
+            }
+        }
+    }
+
+    Text(text = "网速豁免阈值", style = MaterialTheme.typography.bodyLarge)
+    Text(
+        text = "应用后台网速 ≥ 该值时跳过这一次冻结，避免打断下载 / 上传。单位 KB/s，0 = 关闭；" +
+            "每个应用还要在应用面板里打开「后台网速高时不冻结」才会生效。",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(Modifier.size(6.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = when {
+                !loaded -> "读取中…"
+                threshold <= 0 -> "已关闭"
+                else -> "$threshold KB/s"
+            },
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f)
+        )
+        if (!loaded) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+        }
+    }
+    Slider(
+        value = sliderValue,
+        onValueChange = { sliderValue = it },
+        onValueChangeFinished = {
+            val value = quantize(sliderValue)
+            sliderValue = value.toFloat()
+            if (value != threshold) {
+                threshold = value
+                persist(value)
+            }
+        },
+        valueRange = 0f..MAX_NETWORK_SPEED_THRESHOLD_KBPS.toFloat(),
+        enabled = rootOk && !writesLocked
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        listOf(0 to "关闭", 100 to "100", 500 to "500", 1000 to "1000").forEach { (value, label) ->
+            TextButton(
+                onClick = {
+                    if (value != threshold) {
+                        threshold = value
+                        sliderValue = value.toFloat()
+                        persist(value)
+                    }
+                },
+                enabled = rootOk && !writesLocked
+            ) {
+                Text(label)
+            }
+        }
+    }
+    message?.let {
+        Text(
+            text = it,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (messageIsError) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.primary
+        )
     }
 }
 
@@ -301,19 +459,23 @@ fun XiaomiCompatCard() {
             val result = if (disable) MilletControl.disable() else MilletControl.enable()
             busy = false
             when {
+                result.ok && disable && result.effective == false -> {
+                    // 脚本执行成功, 但本机没有任何可用的禁用手段: 不能说「已禁用」.
+                    val text = "本机没有可用的 millet 禁用手段（无 persist 属性、分区里也没有 .ko），已记录禁用状态"
+                    message = text
+                    messageIsError = true
+                    Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+                }
                 result.ok -> {
-                    val text = if (disable)
-                        "已禁用系统 millet，重启后完全生效"
-                    else
-                        "已恢复系统 millet，重启后完全生效"
+                    val text = if (disable) disableSuccessText(result) else "已恢复系统 millet，重启后完全生效"
                     message = text
                     messageIsError = false
                     Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
                 }
                 result.partial -> {
                     val text = when {
-                        disable -> "属性已禁用，但覆盖文件没有写全；重启时会再试"
-                        result.output.contains("PROPS_RESTORED=0") ->
+                        disable -> "属性已处理，但覆盖文件没有写全；重启时会再试"
+                        outputValue(result.output, "PROPS_RESTORED") == "0" ->
                             "覆盖文件和标记已清理，但没有属性备份，persist 属性未能还原"
                         else -> "属性已恢复，但部分覆盖文件没有删干净；建议重启后重试"
                     }
@@ -322,7 +484,8 @@ fun XiaomiCompatCard() {
                     Toast.makeText(context, text, Toast.LENGTH_LONG).show()
                 }
                 else -> {
-                    val text = "操作失败: " + result.output.take(300)
+                    // 脚本输出里有 "- " 开头的说明行, 不要整段贴到 Toast; 压成一行并截断.
+                    val text = "操作失败: " + result.output.replace('\n', ' ').take(120)
                     message = text
                     messageIsError = true
                     Toast.makeText(context, text, Toast.LENGTH_LONG).show()
@@ -377,21 +540,33 @@ fun XiaomiCompatCard() {
                 )
                 Text(
                     text = when {
-                        current.disabled -> "当前状态：已禁用（重启后完全生效）"
+                        current.disabled && current.kernelPermanent ->
+                            "当前状态：已记录禁用意图；millet_core 由 ramdisk 加载（permanent），内核模块无法卸载"
+                        current.disabled && current.overlayPresent ->
+                            "当前状态：已禁用属性并生成 millet_core.ko 覆盖文件（重启后生效）"
+                        current.disabled ->
+                            "当前状态：已记录禁用意图，但本机没有可改的属性 / 可覆盖的 .ko"
                         current.conflict -> "冲突判定：会与本模块抢后台进程"
                         current.present -> "冲突判定：当前未运行，暂不判定为冲突"
                         else -> "当前状态：未禁用"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = when {
-                        current.disabled -> MaterialTheme.colorScheme.primary
+                        // 只有「属性已改 / 覆盖文件已生成」才算成功态; 其余用警告色, 避免虚假成功.
+                        current.disabled && current.overlayPresent && !current.kernelPermanent ->
+                            MaterialTheme.colorScheme.primary
+                        current.disabled -> Color(0xFFFFA000)
                         current.conflict -> MaterialTheme.colorScheme.error
                         else -> Color.Unspecified
                     }
                 )
                 if (current.kernelLoaded) {
                     Text(
-                        text = "millet_core 内核模块当前已加载；禁用后开机会尝试卸载，若被系统占用则重启后再试。",
+                        text = if (current.kernelPermanent) {
+                            "millet_core 由 ramdisk 加载（permanent），内核模块无法卸载，覆盖文件也不适用。"
+                        } else {
+                            "millet_core 内核模块当前已加载；禁用后开机会尝试卸载，若被系统占用则重启后再试。"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -446,8 +621,9 @@ fun XiaomiCompatCard() {
 
         Spacer(Modifier.size(6.dp))
         Text(
-            text = "禁用 / 恢复都只改 persist 属性和模块目录里的覆盖文件，不写 system 分区；" +
-                "需要重启才完全生效。恢复会还原安装时保存的原值。",
+            text = "禁用 / 恢复只改 persist 属性和模块目录里的覆盖文件，不写 system 分区；" +
+                "由 ramdisk 加载的 millet_core（permanent）无法卸载，覆盖文件对它也不适用。" +
+                "所有改动都要重启后才完全生效；恢复会还原安装时保存的原值。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -521,6 +697,38 @@ private fun themeModeLabel(mode: ThemeMode): String = when (mode) {
     ThemeMode.SYSTEM -> "跟随系统"
     ThemeMode.LIGHT -> "浅色"
     ThemeMode.DARK -> "深色"
+}
+
+/** 从 millet_ctl.sh 的 KEY=VALUE 输出里取一个值; 找不到返回 null. */
+private fun outputValue(output: String, key: String): String? {
+    output.lineSequence().forEach { line ->
+        val index = line.indexOf('=')
+        if (index > 0 && line.substring(0, index) == key)
+            return line.substring(index + 1)
+    }
+    return null
+}
+
+/**
+ * 「一键禁用 millet」成功后的诚实文案.
+ *
+ * <p>只有真的改了 persist 属性或生成了 .ko 覆盖文件才说「已禁用」; ramdisk 加载
+ * (permanent) 的机型不能覆盖内核模块, 文案里必须写明, 不能笼统说「已禁用，重启后完全生效」.
+ */
+private fun disableSuccessText(result: MilletControl.ActionResult): String {
+    val kernelPermanent = outputValue(result.output, "KERNEL_PERMANENT") == "1"
+    return when (outputValue(result.output, "OVERLAY")) {
+        "1" -> "已关闭 persist 属性并生成 millet_core.ko 覆盖文件，重启后生效"
+        "-1" -> if (kernelPermanent)
+            "已关闭 persist 属性；millet_core 由 ramdisk 加载（permanent），覆盖文件不适用"
+        else
+            "已关闭 persist 属性；本机没有可覆盖的 millet_core.ko，覆盖文件不适用"
+        "0" -> "已关闭 persist 属性并写入禁用标记，但覆盖文件写入不完整（开机会再试）"
+        else -> if (kernelPermanent)
+            "已关闭 persist 属性；millet_core 由 ramdisk 加载（permanent），无法用覆盖文件禁用"
+        else
+            "已处理 millet 禁用标记，重启后生效"
+    }
 }
 
 private fun seedToHex(argb: Int): String = String.format("#%06X", argb and 0xFFFFFF)

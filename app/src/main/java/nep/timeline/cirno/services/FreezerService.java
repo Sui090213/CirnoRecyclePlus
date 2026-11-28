@@ -8,8 +8,10 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 import nep.timeline.cirno.CommonConstants;
+import nep.timeline.cirno.GlobalVars;
 import nep.timeline.cirno.configs.checkers.AppConfigs;
 import nep.timeline.cirno.configs.settings.AppOptions;
+import nep.timeline.cirno.configs.settings.GlobalSettings;
 import nep.timeline.cirno.entity.AppRecord;
 import nep.timeline.cirno.entity.AppState;
 import nep.timeline.cirno.log.Log;
@@ -35,6 +37,15 @@ public class FreezerService {
     private static final long AUTO_FREEZE_KICK_INTERVAL_MS = 30_000L;
 
     /**
+     * 因为网速过高而跳过冻结时, 隔多久再试一次.
+     *
+     * <p>必须重新排队而不是直接放弃: 网速降下来以后不会再有「应用退到后台」这类事件,
+     * 直接 return 会让应用一直留在后台不被冻结. 30 秒一次既不会太频繁,
+     * 也能在大文件下载结束后较快回到正常冻结节奏.
+     */
+    private static final long NETWORK_SPEED_RETRY_DELAY_MS = 30_000L;
+
+    /**
      * 推送唤醒后的「免冻结窗口」: packageName -> 截止时间 (elapsedRealtime).
      *
      * <p>FCM / 厂商推送广播到达时目标应用可能还没创建进程，此时拿不到 AppRecord 来安排
@@ -48,7 +59,8 @@ public class FreezerService {
      *
      * <p>与上游 Cirno 的区别:
      * <ul>
-     *     <li>应用级选项: 可以整个应用「不冻结」, 可以「后台播放音频时不冻结」;</li>
+     *     <li>应用级选项: 可以整个应用「不冻结」, 可以「后台播放音频 / 定位 / 录音 / VPN 时不冻结」;</li>
+     *     <li>网速豁免: 应用正在高速下载 / 上传时先跳过, 隔一段时间重试 (阈值是全局的);</li>
      *     <li>进程级规则: 可以只冻结部分进程 (例如只冻结推送进程, 保留主进程不冻);</li>
      *     <li>冻结时可以选择保留网络连接 / 闹钟.</li>
      * </ul>
@@ -99,7 +111,14 @@ public class FreezerService {
         // 两个可见性来源 (WindowState.setViewVisibility + AppOps) 的交集在 OverlayHandler 里维护.
         if (appState.isOverlay())
             return;
-        if (!forceGoogle && (appState.isLocation() || appState.isRecording() || appState.isVpn()))
+        // 定位 / 录音 / VPN 三项保护以前是写死的, 现在按应用选项分别控制:
+        // 默认值都是 true, 所以老配置 (缺字段) 的行为和以前完全一致.
+        // 用户显式允许冻结 Google 服务时仍然跳过这三项 (保持原有 forceGoogle 语义).
+        if (!forceGoogle && appState.isLocation() && options.keepLocation)
+            return;
+        if (!forceGoogle && appState.isRecording() && options.keepRecording)
+            return;
+        if (!forceGoogle && appState.isVpn() && options.keepVpn)
             return;
         // 正在后台播放音频: 默认跳过 (关掉该应用的「播放音频时不冻结」后才会冻).
         if (appState.isAudio() && options.keepAudio)
@@ -129,6 +148,22 @@ public class FreezerService {
             appRecord.setFrozen(true);
             appRecord.markFrozenNow();
             notifyFrozenLocked(appRecord);
+            return;
+        }
+
+        // 网速豁免: 正在高速下载 / 上传时先不冻.
+        //
+        // 位置很关键: 必须放在「有存活进程且还没全冻」之后. 如果提前到最前面, 进程记录残留
+        // (live == 0) 的应用会被无限「30 秒后再试」, 既永远不冻, 又每 30 秒刷一行日志,
+        // 而且永远走不到上面的清理分支.
+        //
+        // 另外这里必须「重新排队」而不是直接 return: 网速降下来之后不会再有任何事件触发冻结,
+        // 应用会一直留在后台不被冻.
+        if (isNetworkSpeedExempt(options, appState)) {
+            Log.d(appRecord.getPackageNameWithUser() + " 网速 " + (appState.getNetworkSpeedBps() / 1024L)
+                    + " KB/s 达到阈值 " + getNetworkSpeedThresholdKbps() + " KB/s, 延后 "
+                    + (NETWORK_SPEED_RETRY_DELAY_MS / 1000L) + " 秒再冻结");
+            FreezerHandler.sendFreezeMessageIgnoreMessages(appRecord, NETWORK_SPEED_RETRY_DELAY_MS);
             return;
         }
 
@@ -425,6 +460,19 @@ public class FreezerService {
 
         AppOptions options = AppConfigs.getOptions(appRecord.getPackageName(), appRecord.getUserId());
 
+        // 兜底: 应用已经可见 (Activity RESUMED / 窗口可见) 但还有冻结进程.
+        //
+        // 正常路径应该在「恢复任务」时就把进程解冻 (见 ActivityResumeThawHook). 如果那条
+        // hook 因为 ROM 差异没装上 / 没命中, 用户切回来的画面就会一直卡在最后一帧. 这里每
+        // 2 秒的对齐里补一次, 保证最坏情况 2 秒内恢复, 不会永久卡死.
+        AppState visibleState = appRecord.getAppState();
+        if (visibleState != null && visibleState.isVisible()
+                && (hasFrozenProcess(appRecord) || appRecord.isFrozen() || appRecord.isReportedFrozen())) {
+            Log.i(appRecord.getPackageNameWithUser() + " 已可见但仍有冻结进程, 解冻");
+            thawLocked(appRecord);
+            return;
+        }
+
         if (!hasFrozenProcess(appRecord)) {
             if (appRecord.isFrozen())
                 updateFrozenFlagLocked(appRecord);
@@ -469,8 +517,11 @@ public class FreezerService {
     }
 
     /**
-     * 当前是否「值得」补发一次自动冻结调度: 应用在后台, 没有音频 / 定位 / 录音 / VPN 保护,
-     * 且至少有一个进程按规则应该被冻结.
+     * 当前是否「值得」补发一次自动冻结调度: 应用在后台, 没有被定位 / 录音 / VPN / 音频 /
+     * 网速保护挡住, 且至少有一个进程按规则应该被冻结.
+     *
+     * <p>这些判断必须和 {@code freezerLocked} 保持一致: 否则 reconcile 会在「app 被保护挡住
+     * 不允许冻结」的情况下每 30 秒补发一次冻结调度, 白跑一遍 Freezer 线程.
      */
     private static boolean canAutoFreezeNow(AppRecord appRecord, AppOptions options) {
         if (appRecord == null || options == null || !options.enabled)
@@ -481,11 +532,25 @@ public class FreezerService {
         AppState appState = appRecord.getAppState();
         if (appState == null)
             return false;
-        if (appState.isVisible() || appState.isLocation() || appState.isRecording() || appState.isVpn())
+        if (appState.isVisible())
+            return false;
+        // 定位 / 录音 / VPN: 与 freezerLocked 一样按应用选项决定是否算「被保护」,
+        // 并且同样保留 forceGoogle 语义 (用户允许冻结 Google 服务时这三项不再拦截),
+        // 否则「允许冻结 Google」在自动冻结路径上会被误判成「不值得补发」.
+        boolean forceGoogle = options.allowFreezeGoogle
+                && CommonConstants.isGoogleFamily(appRecord.getPackageName());
+        if (!forceGoogle && appState.isLocation() && options.keepLocation)
+            return false;
+        if (!forceGoogle && appState.isRecording() && options.keepRecording)
+            return false;
+        if (!forceGoogle && appState.isVpn() && options.keepVpn)
             return false;
         if (appState.isOverlay())
             return false;
         if (appState.isAudio() && options.keepAudio)
+            return false;
+        // 网速过高时先不补发: 等速率降下来, 下一次 reconcile (2 秒后) 会重新判断.
+        if (isNetworkSpeedExempt(options, appState))
             return false;
 
         for (ProcessRecord processRecord : appRecord.getProcessRecords()) {
@@ -495,6 +560,40 @@ public class FreezerService {
                 return true;
         }
         return false;
+    }
+
+    /**
+     * 网速豁免: 应用当前采样到的网速是否已经达到「先别冻」的程度.
+     *
+     * <p>三个条件同时成立才算豁免: 应用选项允许 ({@link AppOptions#allowNetworkSpeedExemption})、
+     * 全局阈值大于 0 ({@code <= 0} 表示用户关掉了这个功能)、采样速率达到阈值.
+     *
+     * <p>阈值单位是 KB/s (按 1024 字节算), 采样值是字节/秒, 这里统一换成字节比较.
+     *
+     * <p>只做判断、不记日志: 它会被每 2 秒一次的配置对齐调用, 在这里打日志会刷屏;
+     * 真正「因此延后冻结」的日志由调用方打.
+     */
+    public static boolean isNetworkSpeedExempt(AppOptions options, AppState appState) {
+        if (options == null || appState == null || !options.allowNetworkSpeedExemption)
+            return false;
+        int thresholdKbps = getNetworkSpeedThresholdKbps();
+        if (thresholdKbps <= 0)
+            return false;
+        return appState.getNetworkSpeedBps() >= thresholdKbps * 1024L;
+    }
+
+    /**
+     * 全局网速豁免阈值 (KB/s), {@code <= 0} 表示关闭.
+     *
+     * <p>读取方式与项目里其它 GlobalSettings 用法一致 (直接取 {@link GlobalVars#globalSettings}):
+     * 配置还没加载完成 (或 JSON 里被写成 null) 时按「关闭」处理, 避免配置就绪前用默认值误豁免;
+     * 手改 JSON 写成负数时由 {@link GlobalSettings#effectiveNetworkSpeedThresholdKbps()} 夹到 0.
+     */
+    public static int getNetworkSpeedThresholdKbps() {
+        GlobalSettings globalSettings = GlobalVars.globalSettings;
+        if (globalSettings == null)
+            return 0;
+        return globalSettings.effectiveNetworkSpeedThresholdKbps();
     }
 
     public static void temporaryUnfreezeIfNeed(int uid, String reason, long interval) {

@@ -28,6 +28,10 @@ object MilletControl {
         val disabled: Boolean = false,
         val otherModule: Boolean = false,
         val kernelLoaded: Boolean = false,
+        /** millet_core 在 /proc/modules 里带 [permanent]：rmmod 必然失败，属 ramdisk 加载. */
+        val kernelPermanent: Boolean = false,
+        /** 模块目录里是否真的生成了 millet_core.ko 覆盖文件（ramdisk 机型没有可覆盖的 .ko）. */
+        val overlayPresent: Boolean = false,
         val backup: Boolean = false,
         val raw: String = "",
     ) {
@@ -41,6 +45,8 @@ object MilletControl {
         val disabled: Boolean?,
         /** 命令退出码 0，但脚本报告了部分失败（例如属性已改、覆盖文件没写全）. */
         val partial: Boolean = false,
+        /** 本机是否真的有可用禁用手段（脚本 disable 的 EFFECTIVE）；null 表示脚本没输出该字段. */
+        val effective: Boolean? = null,
     )
 
     suspend fun status(): Status = withContext(Dispatchers.IO) {
@@ -70,6 +76,8 @@ object MilletControl {
             disabled = values["MILLET_DISABLED"] == "1",
             otherModule = values["OTHER_MODULE"] == "1",
             kernelLoaded = values["KERNEL_LOADED"] == "1",
+            kernelPermanent = values["KERNEL_PERMANENT"] == "1",
+            overlayPresent = values["OVERLAY_PRESENT"] == "1",
             backup = values["BACKUP"] == "1",
             raw = lines.joinToString("\n"),
         )
@@ -92,20 +100,32 @@ object MilletControl {
         }.getOrNull()
             ?: return@withContext ActionResult(false, "执行 millet_ctl.sh 失败", null)
         val output = result.out.joinToString("\n").trim()
-        val disabled = when {
-            output.contains("DISABLED=1") -> true
-            output.contains("DISABLED=0") -> false
+        // 脚本输出格式是 KEY=VALUE 行 + 若干 "- " 开头的说明行; 这里只解析 KEY=VALUE.
+        val values = result.out.mapNotNull { line ->
+            val index = line.indexOf('=')
+            if (index <= 0) null else line.substring(0, index) to line.substring(index + 1)
+        }.toMap()
+        val disabled = when (values["DISABLED"]) {
+            "1" -> true
+            "0" -> false
+            else -> null
+        }
+        // EFFECTIVE=0: 本机没有任何可用禁用手段 (无 persist 属性、分区里也没有 .ko).
+        val effective = when (values["EFFECTIVE"]) {
+            "1" -> true
+            "0" -> false
             else -> null
         }
         val errorLine = output.lineSequence().firstOrNull { it.startsWith("ERROR=") }
         val failed = result.code != 0 || output.contains("MODULE=0")
-        val missingPropsBackup = action == "enable" && output.contains("PROPS_RESTORED=0")
+        val missingPropsBackup = action == "enable" && values["PROPS_RESTORED"] == "0"
         return@withContext ActionResult(
             ok = !failed && errorLine == null && !missingPropsBackup,
             output = if (output.isBlank()) "脚本没有输出" else output,
             disabled = disabled,
             // 退出码 0 但有 ERROR / 没有属性备份: 属性可能没完全恢复, 但仍算部分成功.
             partial = !failed && (errorLine != null || missingPropsBackup),
+            effective = effective,
         )
     }
 }

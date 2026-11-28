@@ -27,7 +27,7 @@ command -v set_perm >/dev/null 2>&1 || set_perm() { :; }
 command -v set_perm_recursive >/dev/null 2>&1 || set_perm_recursive() { :; }
 
 ui_print "********************************************"
-ui_print "- Cirno Recycle+ v1.5-beta (作者: flyingr)"
+ui_print "- Cirno Recycle+ v1.7 (作者: flyingr)"
 ui_print "- 基于 Cirno (GPL-3.0) 二次修改"
 ui_print "********************************************"
 
@@ -144,8 +144,13 @@ if [ -f "$MODPATH/millet_ctl.sh" ]; then
         esac
     done
     case "$MILLET_OUT" in
+    *"EFFECTIVE=0"*)
+        # 属性不存在 + 分区里没有 .ko：本机没有任何可用手段（通常是内核由 ramdisk 加载）.
+        ui_print "- 本机没有可用的 millet 禁用手段, 仅记录状态, 不再自动重试"
+        ui_print "- 如不接受, 可在 App -> 设置 -> 小米兼容 里恢复"
+        ;;
     *"DISABLED=1"*)
-        ui_print "- 已启用 millet 兼容模式, 重启后完全生效"
+        ui_print "- millet 兼容设置已写入, 重启后生效"
         ui_print "- 如需保留系统 millet: App -> 设置 -> 小米兼容 -> 恢复 millet"
         ;;
     *)
@@ -265,5 +270,5 @@ ui_print "********************************************"
 ui_print "- 配置目录: /data/misc/CirnoRecycle"
 ui_print "- 运行日志: /data/misc/CirnoRecycle/log/current.log"
 ui_print "- millet 日志: /data/misc/CirnoRecycle/log/millet.log"
-ui_print "- 作者: flyingr  ·  版本: 1.5-beta  ·  GPL-3.0"
+ui_print "- 作者: flyingr  ·  版本: 1.7  ·  GPL-3.0"
 ui_print "********************************************"

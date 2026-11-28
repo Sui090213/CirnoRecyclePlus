@@ -1,5 +1,6 @@
 package nep.timeline.cirno.screen
 
+import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,6 +56,7 @@ import nep.timeline.cirno.runtime.AppRuntimeState
 import nep.timeline.cirno.runtime.RuntimeAction
 import nep.timeline.cirno.runtime.RuntimeState
 import java.util.LinkedHashSet
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 单应用的冻结设置面板.
@@ -64,7 +67,8 @@ import java.util.LinkedHashSet
  *
  * <p>包含:
  * - 实时冻结状态 (已冻结 / 部分冻结 / 运行中 / 未运行);
- * - 冻结选项: 参与自动冻结、播放音频时是否冻结、保留网络、保留闹钟、允许内存回收;
+ * - 冻结选项: 参与自动冻结、播放音频时是否冻结、保留网络 / 定位 / 录音 / VPN、
+ *   保留闹钟、允许内存回收、网速豁免;
  * - 进程级规则: 全部冻结 / 只冻结选中进程 / 排除选中进程;
  * - 进程列表: 每个进程的 pid、冻结状态, 并可以手动冻结 / 解冻单个进程.
  */
@@ -75,6 +79,10 @@ private fun AppOptionsValue.applyTo(options: AppOptions) {
     options.keepAudio = keepAudio
     options.keepNetwork = keepNetwork
     options.keepAlarms = keepAlarms
+    options.keepLocation = keepLocation
+    options.keepRecording = keepRecording
+    options.keepVpn = keepVpn
+    options.allowNetworkSpeedExemption = allowNetworkSpeedExemption
     options.allowReclaim = allowReclaim
     options.wakeOnPush = wakeOnPush
     options.allowFreezeGoogle = allowFreezeGoogle
@@ -109,6 +117,10 @@ fun AppSettingsContent(
     var configReady by remember { mutableStateOf(true) }
     // 配置损坏时锁住写入: 和内存设置页保持一致, 避免把还能手工修复的配置覆盖成默认值.
     var writesLocked by remember { mutableStateOf(false) }
+    // 前台服务 (FGS) 静态检测等级: 0 = 不是 FGS, 1 = 弱 (不提示), 2 = 中 (角标 + 风险提示).
+    var fgsLevel by remember(packageName) { mutableStateOf(FgsClassifier.LEVEL_NONE) }
+    // 打开「参与自动冻结」时的 FGS 风险二次确认.
+    var pendingFgsEnable by remember(packageName) { mutableStateOf(false) }
 
     fun toast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
@@ -154,6 +166,14 @@ fun AppSettingsContent(
                 }
                 delay(2000)
             }
+        }
+    }
+
+    // FGS 静态检测只读 manifest (权限 + <service foregroundServiceType>), 不 hook 运行时;
+    // 结果走 FgsClassifier 的进程内缓存, 首页列表已经预建索引时这里直接命中.
+    LaunchedEffect(packageName) {
+        fgsLevel = withContext(Dispatchers.IO) {
+            FgsClassifier.levelOf(context.packageManager, packageName)
         }
     }
 
@@ -332,6 +352,44 @@ fun AppSettingsContent(
         // Google 服务未放行时, 「参与自动冻结」开关没有实际效果, 置灰避免误解.
         val googleProtected = CommonConstants.isGoogleFamily(packageName) && !current.allowFreezeGoogle
 
+        /** 开关「参与自动冻结」的公共逻辑; 中档以上 FGS 应用会先走一次风险确认. */
+        fun setAutoFreeze(value: Boolean) {
+            val wasEnabled = current.enabled
+            update { it.copy(enabled = value) }
+            // 关掉自动冻结后, 如果应用当前正被冻着, 要主动解冻一次:
+            // 否则它会一直冻着, 而 Binder / 广播唤醒路径都要等配置生效才能解冻.
+            if (!value && wasEnabled)
+                sendAction(RuntimeAction.TYPE_THAW_APP)
+        }
+
+        // FGS 风险提示: 只在「关 -> 开」时弹一次, 由用户确认后再真正打开.
+        if (pendingFgsEnable) {
+            AlertDialog(
+                onDismissRequest = { pendingFgsEnable = false },
+                title = { Text("前台服务应用冻结风险") },
+                text = {
+                    Text(
+                        "「$appName」声明了前台服务（FGS）。冻结后 WorkManager / JobScheduler 的定时任务和 wakelock " +
+                            "可能无法及时释放，少数应用会出现任务堆积、重复唤醒或通知延迟。\n\n仍然要让它参与自动冻结吗？",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingFgsEnable = false
+                        setAutoFreeze(true)
+                    }) {
+                        Text("仍然开启")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingFgsEnable = false }) {
+                        Text("取消")
+                    }
+                }
+            )
+        }
+
         // ------------------------------------------------------------------
         // 冻结开关
         // ------------------------------------------------------------------
@@ -368,20 +426,45 @@ fun AppSettingsContent(
                     "关闭后这个应用永远不会被冻结 (仍然可以被内存回收)",
                 checked = current.enabled,
                 onCheckedChange = { value ->
-                    val wasEnabled = current.enabled
-                    update { it.copy(enabled = value) }
-                    // 关掉自动冻结后, 如果应用当前正被冻着, 要主动解冻一次:
-                    // 否则它会一直冻着, 而 Binder / 广播唤醒路径都要等配置生效才能解冻.
-                    if (!value && wasEnabled)
-                        sendAction(RuntimeAction.TYPE_THAW_APP)
+                    // 声明了前台服务 (FGS) 的应用: 从「关」切到「开」时先弹一次风险提示.
+                    if (value && !current.enabled && fgsLevel >= FgsClassifier.LEVEL_MEDIUM)
+                        pendingFgsEnable = true
+                    else
+                        setAutoFreeze(value)
                 },
                 enabled = !googleProtected
             )
+            if (fgsLevel >= FgsClassifier.LEVEL_MEDIUM) {
+                Text(
+                    text = "该应用声明了前台服务（FGS）。冻结后 WorkManager / JobScheduler 等后台任务的 wakelock 可能无法及时释放。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFFFFA000),
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+            }
             AppSwitchRow(
                 title = "后台播放音频时不冻结",
                 subtitle = "默认开启. 关闭后即使正在放歌 / 放视频也会被冻结 (可能卡声音)",
                 checked = current.keepAudio,
                 onCheckedChange = { value -> update { it.copy(keepAudio = value) } }
+            )
+            AppSwitchRow(
+                title = "正在使用定位时不冻结",
+                subtitle = "默认开启. 导航 / 轨迹记录被冻住会直接断掉定位; 长期偷跑定位的应用可以关掉",
+                checked = current.keepLocation,
+                onCheckedChange = { value -> update { it.copy(keepLocation = value) } }
+            )
+            AppSwitchRow(
+                title = "正在录音时不冻结",
+                subtitle = "默认开启. 录音机 / 通话录音被冻住会中断正在写的录音文件",
+                checked = current.keepRecording,
+                onCheckedChange = { value -> update { it.copy(keepRecording = value) } }
+            )
+            AppSwitchRow(
+                title = "正在使用 VPN 时不冻结",
+                subtitle = "默认开启. 冻住 VPN 应用会让整机代理 / 分流规则失效 (表现为网全断)",
+                checked = current.keepVpn,
+                onCheckedChange = { value -> update { it.copy(keepVpn = value) } }
             )
             AppSwitchRow(
                 title = "冻结时保留网络连接",
@@ -394,6 +477,12 @@ fun AppSettingsContent(
                 subtitle = "默认会移除冻结应用的闹钟; 推送类应用可以打开保留",
                 checked = current.keepAlarms,
                 onCheckedChange = { value -> update { it.copy(keepAlarms = value) } }
+            )
+            AppSwitchRow(
+                title = "后台网速高时不冻结",
+                subtitle = "后台下载 / 上传速度超过设置页的全局阈值时跳过冻结; 阈值设为 0 等于关闭",
+                checked = current.allowNetworkSpeedExemption,
+                onCheckedChange = { value -> update { it.copy(allowNetworkSpeedExemption = value) } }
             )
             AppSwitchRow(
                 title = "允许内存回收",
@@ -810,5 +899,60 @@ private fun AppSwitchRow(
         }
         Spacer(modifier = Modifier.width(8.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+    }
+}
+
+/**
+ * 前台服务 (FGS) 的静态检测: 只读 manifest 声明, 不 hook 运行时.
+ *
+ * <p>分级:
+ * - [LEVEL_WEAK]: 只声明了 `FOREGROUND_SERVICE` 权限 (老写法), 不提示;
+ * - [LEVEL_MEDIUM]: 声明了具体类型权限 (`FOREGROUND_SERVICE_DATA_SYNC` / `SPECIAL_USE` 等),
+ *   或任一 `<service>` 带 `foregroundServiceType` —— 列表给黄色角标, 打开「参与自动冻结」时弹风险提示;
+ * - 强档 (运行时真的调用过 `startForeground`) 本轮不做, 需要 hook system_server, 留待以后.
+ *
+ * <p>结果缓存: 首页加载完列表后会在 IO 线程整表预建索引 ([preload]), 之后列表项 / 详情页 /
+ * 长按面板都直接命中缓存, 不会每个 item 都查一次 PackageManager.
+ */
+internal object FgsClassifier {
+    const val LEVEL_NONE = 0
+    const val LEVEL_WEAK = 1
+    const val LEVEL_MEDIUM = 2
+
+    private const val PERMISSION_FOREGROUND_SERVICE = "android.permission.FOREGROUND_SERVICE"
+    private const val TYPE_PERMISSION_PREFIX = "android.permission.FOREGROUND_SERVICE_"
+
+    private val cache = ConcurrentHashMap<String, Int>()
+
+    fun levelOf(packageManager: PackageManager, packageName: String): Int {
+        cache[packageName]?.let { return it }
+        val level = runCatching { classify(packageManager, packageName) }.getOrDefault(LEVEL_NONE)
+        cache[packageName] = level
+        return level
+    }
+
+    /** 在 IO 线程给整张应用列表预建索引, 返回 packageName -> 等级. */
+    fun preload(packageManager: PackageManager, packageNames: Collection<String>): Map<String, Int> {
+        val result = HashMap<String, Int>(packageNames.size)
+        packageNames.forEach { name -> result[name] = levelOf(packageManager, name) }
+        return result
+    }
+
+    private fun classify(packageManager: PackageManager, packageName: String): Int {
+        val info = packageManager.getPackageInfo(
+            packageName,
+            PackageManager.GET_PERMISSIONS or PackageManager.GET_SERVICES
+        )
+        val permissions = info.requestedPermissions
+        val hasBasePermission = permissions?.any { it == PERMISSION_FOREGROUND_SERVICE } == true
+        val hasTypePermission = permissions?.any { it.startsWith(TYPE_PERMISSION_PREFIX) } == true
+        val hasTypedService = info.services?.any { service ->
+            service != null && service.foregroundServiceType != 0
+        } == true
+        return when {
+            hasTypePermission || hasTypedService -> LEVEL_MEDIUM
+            hasBasePermission -> LEVEL_WEAK
+            else -> LEVEL_NONE
+        }
     }
 }
