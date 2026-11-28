@@ -150,8 +150,6 @@ fun MainScreen() {
     var updateInfo by remember { mutableStateOf<UpdateChecker.UpdateInfo?>(null) }
     var runtime by remember { mutableStateOf<RuntimeState?>(null) }
     var backProgress by remember { mutableFloatStateOf(0f) }
-    // FGS 静态检测索引: packageName -> FgsClassifier 等级; 列表项只读这张表, 不再各自查 PackageManager.
-    var fgsLevels by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -213,18 +211,6 @@ fun MainScreen() {
         }
     }
 
-    // FGS 角标数据: 列表加载完后在 IO 线程一次性整表建索引 (结果进 FgsClassifier 缓存),
-    // 之后再进详情页 / 长按面板都是 O(1) 命中, 不会在主线程查 PackageManager.
-    LaunchedEffect(apps.value) {
-        val list = apps.value
-        if (list.isEmpty())
-            return@LaunchedEffect
-        val levels = withContext(Dispatchers.IO) {
-            FgsClassifier.preload(context.packageManager, list.map { it.packageName })
-        }
-        fgsLevels = levels
-    }
-
     // 返回手势: 详情页会跟着手指进度往右移动 (Android 13+ 的预测性返回)，
     // 松手取消就弹回，完成才真正切回上一页；设置 / 关于页返回软件列表.
     PredictiveBackHandler(enabled = detail != null || tab != MainTab.APPS) { progress ->
@@ -278,7 +264,6 @@ fun MainScreen() {
                     runtime = runtime,
                     rootOk = rootOk.value,
                     configOk = configOk.value,
-                    fgsLevels = fgsLevels,
                     stateHolder = tabsStateHolder,
                     onOpenApp = { info ->
                         // 上一次返回手势留下的 backProgress 必须归零, 否则新详情页一进来就是偏移状态.
@@ -341,7 +326,6 @@ private fun MainTabs(
     runtime: RuntimeState?,
     rootOk: Boolean,
     configOk: Boolean,
-    fgsLevels: Map<String, Int>,
     stateHolder: SaveableStateHolder,
     onOpenApp: (ApplicationInfo) -> Unit,
     onLongPressApp: (ApplicationInfo) -> Unit,
@@ -393,7 +377,6 @@ private fun MainTabs(
                         appLabels = appLabels,
                         searchQuery = searchQuery,
                         runtime = runtime,
-                        fgsLevels = fgsLevels,
                         onOpenApp = onOpenApp,
                         onLongPressApp = onLongPressApp,
                     )
@@ -666,7 +649,6 @@ private fun AppsTab(
     appLabels: Map<String, String>,
     searchQuery: String,
     runtime: RuntimeState?,
-    fgsLevels: Map<String, Int>,
     onOpenApp: (ApplicationInfo) -> Unit,
     onLongPressApp: (ApplicationInfo) -> Unit,
 ) {
@@ -757,7 +739,6 @@ private fun AppsTab(
                         packageManager = packageManager,
                         runtimeAvailable = runtime != null,
                         appState = runtimeIndex[runtimeKey(appInfo.packageName, userId)],
-                        fgsLevel = fgsLevels[appInfo.packageName] ?: FgsClassifier.LEVEL_NONE,
                         onOpen = { onOpenApp(appInfo) },
                         onLongPress = { onLongPressApp(appInfo) },
                     )
@@ -775,7 +756,6 @@ private fun AppItem(
     packageManager: PackageManager,
     runtimeAvailable: Boolean,
     appState: AppRuntimeState?,
-    fgsLevel: Int,
     onOpen: () -> Unit,
     onLongPress: () -> Unit,
 ) {
@@ -845,7 +825,7 @@ private fun AppItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                // 名字后追加内存占用; 长名字会先换行 / 挤占, 内存和 FGS 角标始终可见.
+                // 名字后追加内存占用; 长名字会先省略号截断, 内存数字始终可见.
                 memoryLabel?.let { label ->
                     Text(
                         text = "· " + label,
@@ -855,8 +835,6 @@ private fun AppItem(
                         maxLines = 1
                     )
                 }
-                if (fgsLevel >= FgsClassifier.LEVEL_MEDIUM)
-                    FgsBadge()
             }
             Text(
                 text = (if (userId == 0) "" else "$userId#") + appInfo.packageName,
@@ -867,27 +845,6 @@ private fun AppItem(
                 runtimeAvailable = runtimeAvailable,
             )
         }
-    }
-}
-
-/**
- * 前台服务 (FGS) 中档角标: 只说明 manifest 里声明了 FGS, 不代表运行时真的在跑前台服务.
- *
- * <p>强档检测 (运行时 startForeground) 本轮不做, 见 [FgsClassifier] 的说明.
- */
-@Composable
-private fun FgsBadge() {
-    Box(
-        modifier = Modifier
-            .padding(start = 6.dp)
-            .background(Color(0xFFFFA000).copy(alpha = 0.16f), RoundedCornerShape(4.dp))
-            .padding(horizontal = 4.dp, vertical = 1.dp)
-    ) {
-        Text(
-            text = "FGS",
-            style = MaterialTheme.typography.labelSmall,
-            color = Color(0xFFFFA000)
-        )
     }
 }
 

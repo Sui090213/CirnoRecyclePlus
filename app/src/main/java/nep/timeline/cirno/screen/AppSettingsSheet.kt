@@ -2,6 +2,7 @@ package nep.timeline.cirno.screen
 
 import android.content.pm.PackageManager
 import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -14,6 +15,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
@@ -21,6 +25,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -31,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -117,10 +123,8 @@ fun AppSettingsContent(
     var configReady by remember { mutableStateOf(true) }
     // 配置损坏时锁住写入: 和内存设置页保持一致, 避免把还能手工修复的配置覆盖成默认值.
     var writesLocked by remember { mutableStateOf(false) }
-    // 前台服务 (FGS) 静态检测等级: 0 = 不是 FGS, 1 = 弱 (不提示), 2 = 中 (角标 + 风险提示).
-    var fgsLevel by remember(packageName) { mutableStateOf(FgsClassifier.LEVEL_NONE) }
-    // 打开「参与自动冻结」时的 FGS 风险二次确认.
-    var pendingFgsEnable by remember(packageName) { mutableStateOf(false) }
+    // 「冻结选项」折叠状态: 默认收起, rememberSaveable 保证切页面 / 旋转 / 返回后不重置.
+    var freezeOptionsExpanded by rememberSaveable(packageName) { mutableStateOf(false) }
 
     fun toast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
@@ -166,14 +170,6 @@ fun AppSettingsContent(
                 }
                 delay(2000)
             }
-        }
-    }
-
-    // FGS 静态检测只读 manifest (权限 + <service foregroundServiceType>), 不 hook 运行时;
-    // 结果走 FgsClassifier 的进程内缓存, 首页列表已经预建索引时这里直接命中.
-    LaunchedEffect(packageName) {
-        fgsLevel = withContext(Dispatchers.IO) {
-            FgsClassifier.levelOf(context.packageManager, packageName)
         }
     }
 
@@ -352,7 +348,7 @@ fun AppSettingsContent(
         // Google 服务未放行时, 「参与自动冻结」开关没有实际效果, 置灰避免误解.
         val googleProtected = CommonConstants.isGoogleFamily(packageName) && !current.allowFreezeGoogle
 
-        /** 开关「参与自动冻结」的公共逻辑; 中档以上 FGS 应用会先走一次风险确认. */
+        /** 开关「参与自动冻结」的公共逻辑. */
         fun setAutoFreeze(value: Boolean) {
             val wasEnabled = current.enabled
             update { it.copy(enabled = value) }
@@ -362,38 +358,10 @@ fun AppSettingsContent(
                 sendAction(RuntimeAction.TYPE_THAW_APP)
         }
 
-        // FGS 风险提示: 只在「关 -> 开」时弹一次, 由用户确认后再真正打开.
-        if (pendingFgsEnable) {
-            AlertDialog(
-                onDismissRequest = { pendingFgsEnable = false },
-                title = { Text("前台服务应用冻结风险") },
-                text = {
-                    Text(
-                        "「$appName」声明了前台服务（FGS）。冻结后 WorkManager / JobScheduler 的定时任务和 wakelock " +
-                            "可能无法及时释放，少数应用会出现任务堆积、重复唤醒或通知延迟。\n\n仍然要让它参与自动冻结吗？",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        pendingFgsEnable = false
-                        setAutoFreeze(true)
-                    }) {
-                        Text("仍然开启")
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { pendingFgsEnable = false }) {
-                        Text("取消")
-                    }
-                }
-            )
-        }
-
         // ------------------------------------------------------------------
-        // 冻结开关
+        // 自动冻结总开关 (始终可见, 不随「冻结选项」折叠)
         // ------------------------------------------------------------------
-        AppSectionCard("冻结选项") {
+        AppSectionCard("自动冻结") {
             // Google 服务 (GMS / GSF / Play 商店等) 默认受保护, 否则冻结后会切断 FCM 推送.
             // 不使用 FCM 的用户可以在这里单独放行这个应用, 再用下面的开关决定是否自动冻结.
             if (CommonConstants.isGoogleFamily(packageName)) {
@@ -425,23 +393,19 @@ fun AppSettingsContent(
                 else
                     "关闭后这个应用永远不会被冻结 (仍然可以被内存回收)",
                 checked = current.enabled,
-                onCheckedChange = { value ->
-                    // 声明了前台服务 (FGS) 的应用: 从「关」切到「开」时先弹一次风险提示.
-                    if (value && !current.enabled && fgsLevel >= FgsClassifier.LEVEL_MEDIUM)
-                        pendingFgsEnable = true
-                    else
-                        setAutoFreeze(value)
-                },
+                onCheckedChange = { value -> setAutoFreeze(value) },
                 enabled = !googleProtected
             )
-            if (fgsLevel >= FgsClassifier.LEVEL_MEDIUM) {
-                Text(
-                    text = "该应用声明了前台服务（FGS）。冻结后 WorkManager / JobScheduler 等后台任务的 wakelock 可能无法及时释放。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFFFA000),
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
-            }
+        }
+
+        // 其余豁免类开关收进可折叠的「冻结选项」: 默认收起, 标题右侧显示「已启用 N 项」,
+        // 折叠状态下也能看出配置有没有生效 (非默认项在摘要里点名).
+        AppCollapsibleSectionCard(
+            title = "冻结选项",
+            summary = freezeOptionsSummary(current, white),
+            expanded = freezeOptionsExpanded,
+            onToggle = { freezeOptionsExpanded = !freezeOptionsExpanded },
+        ) {
             AppSwitchRow(
                 title = "后台播放音频时不冻结",
                 subtitle = "默认开启. 关闭后即使正在放歌 / 放视频也会被冻结 (可能卡声音)",
@@ -875,6 +839,74 @@ private fun AppSectionCard(title: String, content: @Composable ColumnScope.() ->
     }
 }
 
+/**
+ * 可折叠的分区卡片: 点标题行展开 / 收起.
+ *
+ * <p>收起时在标题右侧显示 [summary], 让「被折叠但确实生效」的设置仍然可见 —— 否则用户会以为
+ * 设置没生效。展开状态由调用方用 `rememberSaveable` 保存, 切到别的应用再回来不会重置.
+ */
+@Composable
+private fun AppCollapsibleSectionCard(
+    title: String,
+    summary: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 4.dp)
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    contentDescription = if (expanded) "收起" else "展开",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            if (expanded) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                content()
+            }
+        }
+    }
+}
+
+/** 「冻结选项」收起时的摘要: 白名单标记 + 当前生效的豁免项数量, 让折叠状态也有信息量. */
+private fun freezeOptionsSummary(options: AppOptionsValue, whitelisted: Boolean): String {
+    var count = 0
+    if (options.keepAudio) count++
+    if (options.keepNetwork) count++
+    if (options.keepLocation) count++
+    if (options.keepRecording) count++
+    if (options.keepVpn) count++
+    if (options.allowNetworkSpeedExemption) count++
+    if (options.keepAlarms) count++
+    if (options.allowReclaim) count++
+    if (options.wakeOnPush) count++
+    val base = if (whitelisted) "白名单 · 已启用 $count 项" else "已启用 $count 项"
+    return base
+}
+
 @Composable
 private fun AppSwitchRow(
     title: String,
@@ -899,60 +931,5 @@ private fun AppSwitchRow(
         }
         Spacer(modifier = Modifier.width(8.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
-    }
-}
-
-/**
- * 前台服务 (FGS) 的静态检测: 只读 manifest 声明, 不 hook 运行时.
- *
- * <p>分级:
- * - [LEVEL_WEAK]: 只声明了 `FOREGROUND_SERVICE` 权限 (老写法), 不提示;
- * - [LEVEL_MEDIUM]: 声明了具体类型权限 (`FOREGROUND_SERVICE_DATA_SYNC` / `SPECIAL_USE` 等),
- *   或任一 `<service>` 带 `foregroundServiceType` —— 列表给黄色角标, 打开「参与自动冻结」时弹风险提示;
- * - 强档 (运行时真的调用过 `startForeground`) 本轮不做, 需要 hook system_server, 留待以后.
- *
- * <p>结果缓存: 首页加载完列表后会在 IO 线程整表预建索引 ([preload]), 之后列表项 / 详情页 /
- * 长按面板都直接命中缓存, 不会每个 item 都查一次 PackageManager.
- */
-internal object FgsClassifier {
-    const val LEVEL_NONE = 0
-    const val LEVEL_WEAK = 1
-    const val LEVEL_MEDIUM = 2
-
-    private const val PERMISSION_FOREGROUND_SERVICE = "android.permission.FOREGROUND_SERVICE"
-    private const val TYPE_PERMISSION_PREFIX = "android.permission.FOREGROUND_SERVICE_"
-
-    private val cache = ConcurrentHashMap<String, Int>()
-
-    fun levelOf(packageManager: PackageManager, packageName: String): Int {
-        cache[packageName]?.let { return it }
-        val level = runCatching { classify(packageManager, packageName) }.getOrDefault(LEVEL_NONE)
-        cache[packageName] = level
-        return level
-    }
-
-    /** 在 IO 线程给整张应用列表预建索引, 返回 packageName -> 等级. */
-    fun preload(packageManager: PackageManager, packageNames: Collection<String>): Map<String, Int> {
-        val result = HashMap<String, Int>(packageNames.size)
-        packageNames.forEach { name -> result[name] = levelOf(packageManager, name) }
-        return result
-    }
-
-    private fun classify(packageManager: PackageManager, packageName: String): Int {
-        val info = packageManager.getPackageInfo(
-            packageName,
-            PackageManager.GET_PERMISSIONS or PackageManager.GET_SERVICES
-        )
-        val permissions = info.requestedPermissions
-        val hasBasePermission = permissions?.any { it == PERMISSION_FOREGROUND_SERVICE } == true
-        val hasTypePermission = permissions?.any { it.startsWith(TYPE_PERMISSION_PREFIX) } == true
-        val hasTypedService = info.services?.any { service ->
-            service != null && service.foregroundServiceType != 0
-        } == true
-        return when {
-            hasTypePermission || hasTypedService -> LEVEL_MEDIUM
-            hasBasePermission -> LEVEL_WEAK
-            else -> LEVEL_NONE
-        }
     }
 }

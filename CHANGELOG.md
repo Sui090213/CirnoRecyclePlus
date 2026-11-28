@@ -3,6 +3,20 @@
 本文件只记录 **Cirno Recycle+（二改版）** 相对上游 Cirno 的改动。上游自己的更新记录请见
 [Freezer-Team/Cirno](https://github.com/Freezer-Team/Cirno)。
 
+## v1.7.1 — 2026-11-28
+
+> 正式版，APK `versionCode=16`、`versionName=1.7.1`；主模块 `versionCode=17001`。
+> ColorOS OTA 禁用模块保持 `v1.4.1`（按约定不再更新）。
+
+### 变更
+
+- **应用面板的「冻结选项」收进可折叠分组**：默认收起，标题行显示 `已启用 N 项`（白名单应用显示
+  `白名单 · 已启用 N 项`），展开状态用 `rememberSaveable` 记住，切换应用 / 旋转不重置。
+  - 「自动冻结」总开关（含 Google 服务放行）移到独立卡片，始终可见，不随折叠隐藏；
+  - 折叠内容：音频 / 定位 / 录音 / VPN 豁免、保留网络连接、保留闹钟、网速豁免、内存回收、推送解冻、白名单。
+- **去掉前台服务（FGS）相关提示**：应用列表的 FGS 角标、开启「参与自动冻结」时的 FGS 风险弹窗、
+  面板里的黄色说明行全部移除（静态 manifest 判定误报偏多，改为不提示）。
+
 ## v1.7 — 2026-11-28
 
 > 正式版，APK `versionCode=15`、`versionName=1.7`；主模块 `versionCode=17000`。
