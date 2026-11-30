@@ -18,7 +18,7 @@ import nep.timeline.cirno.services.WakeLockManager;
  * 逻辑, 自动恢复正常值.
  *
  * <p>只在 L1 策略下生效: {@link WakeLockManager#shouldForceDisable} 内部会检查当前策略,
- * L0 / L2 下恒为 false, 这个 hook 等于空转.
+ * L2 下恒为 false, 这个 hook 等于空转.
  */
 public class WakeLockDisabledStateHook extends MethodHook {
     public WakeLockDisabledStateHook(ClassLoader classLoader) {

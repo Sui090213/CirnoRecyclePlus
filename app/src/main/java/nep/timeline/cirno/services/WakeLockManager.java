@@ -27,16 +27,16 @@ import nep.timeline.cirno.virtuals.ProcessRecord;
  * {@code setWakeLockDisabledStateLocked} 走不到「已冻结就禁用」的短路分支, 进程手里的
  * PARTIAL_WAKE_LOCK 继续让内核持有 {@code PowerManagerService.WakeLocks}, CPU 无法 suspend.
  *
- * <p><b>为什么不拆锁/重建锁(纯 L2):</b> 那样要维护 IBinder token 快照与 DeathRecipient 生命周期,
- * 且 App 侧 {@code WakeLock.mHeld} 会与实际状态错位. L0 直接驱动 AOSP 自己的状态机, 锁对象原地
- * 保留, App 完全无感, 解冻后自动恢复. L1/L2 作为旧版本 / 异常 ROM 的兜底.
+ * <p><b>binder 通路正常时本类不参与:</b> {@link FreezerBridge} 会先调 {@code freezeBinder},
+ * 由 kernel binder driver 派发 {@code FrozenStateChangeCallback}, PMS 自己就走
+ * 「已冻结就禁用」的短路分支把锁置为 disabled. 这种情况下 {@link #suspend} 直接返回,
+ * 避免重复持 {@code mLock} 遍历并额外触发一次电源重算. 只有 binder 探测失败或被配置
+ * 关闭时, 才落到下面的兜底档.
  *
- * <p><b>三档策略</b>(见 {@link GlobalSettings#wakeLockStrategy}):
+ * <p><b>兜底策略</b>(见 {@link GlobalSettings#wakeLockStrategy}):
  * <ul>
- *   <li>L0: {@code setFrozenLocked(0/1)} + {@code updateWakeLockDisabledStatesLocked(List)},
- *       需要 {@code WakeLock.mIsFrozen}(Android 16+);</li>
  *   <li>L1: {@code setDisabled(true)} + hook {@code setWakeLockDisabledStateLocked} 维持决定,
- *       面向没有 {@code mIsFrozen} 的 Android 13–15;</li>
+ *       面向拿不到 binder freeze 的 Android 13+;</li>
  *   <li>L2: 从 {@code mWakeLocks} 摘除并快照, 解冻时用原 IBinder token 重建, 兜底任何版本.</li>
  * </ul>
  *
@@ -51,7 +51,7 @@ public final class WakeLockManager {
     private static final int WAKE_LOCK_LEVEL_MASK = 0x0000ffff;
 
     /**
-     * 冻结期间被置为 disabled 的 pid, 按 uid 分组 (L0 / L1 用).
+     * 冻结期间被置为 disabled 的 pid, 按 uid 分组 (L1 用).
      *
      * <p>用「合并」而不是「覆盖」: 一个应用可能分多次冻结不同进程 (部分冻结 -> 再冻其余),
      * 后一次若直接 put 会丢掉前一次记下的 pid, 解冻时就还原不全.
@@ -150,15 +150,29 @@ public final class WakeLockManager {
         if (unusable)
             return;
 
+        GlobalSettings settings = GlobalVars.globalSettings;
+        int forced = settings == null
+                ? GlobalSettings.WAKE_LOCK_STRATEGY_AUTO
+                : settings.wakeLockStrategy;
+        boolean forceFallback = forced == GlobalSettings.WAKE_LOCK_STRATEGY_L1
+                || forced == GlobalSettings.WAKE_LOCK_STRATEGY_L2;
+
+        // binder 通路正常时不需要这里: BINDER_FREEZE 生效后 PMS 自己会走
+        // setWakeLockDisabledStateLocked 的 isFrozenLocked() 短路把锁置为 disabled,
+        // 再手动驱动一遍纯属重复(还要持 PMS.mLock 遍历 + 触发一次电源重算).
+        // 只有 binder 不可用时才需要 L1/L2 兜底.
+        //
+        // 例外: 显式把 wakeLockStrategy 改成 1 / 2 时仍然执行 —— 那是「在不支持 binder
+        // freeze 的版本上验证兜底档能否工作」的唯一入口, 被上面这句短路掉就失去意义了.
+        if (!FreezerBridge.isUnusable() && !forceFallback)
+            return;
+
         // 功能级熔断只管「新的禁用」, 不能拦「归还」:
         // 用户关掉开关时, 已经 disabled 的锁仍在 SUSPENDED / SNAPSHOTS 里, 必须让解冻路径
         // 照常把它们还原. 否则应用解冻后锁停在 disabled —— 它在前台跑, 却不再阻止 CPU
         // 休眠, 反而会卡播放 / 断下载, 比不生效更糟.
-        if (freeze) {
-            GlobalSettings settings = GlobalVars.globalSettings;
-            if (settings != null && !settings.wakeLockManagementEnabled)
-                return;
-        }
+        if (freeze && settings != null && !settings.wakeLockManagementEnabled)
+            return;
 
         Object service = resolveService();
         if (service == null)
@@ -173,7 +187,9 @@ public final class WakeLockManager {
                     applyL2(service, appRecord, freeze);
                     break;
                 default:
-                    applyL0(service, appRecord, freeze);
+                    // 走到这里说明 binder 通路不可用, L1 依赖的替代路径也未必成立,
+                    // 直接交给最不依赖 PMS 内部结构的 L2.
+                    applyL2(service, appRecord, freeze);
                     break;
             }
         } catch (Throwable t) {
@@ -187,7 +203,7 @@ public final class WakeLockManager {
     /**
      * 决定用哪一档.
      *
-     * <p>配置里强制指定 1 / 2 时直接用; 否则按 L0 -> L1 -> L2 探测第一个可用的.
+     * <p>配置里强制指定 1 / 2 时直接用; 否则按 L1 -> L2 探测第一个可用的.
      * 结果缓存, 之后不再重复探测.
      */
     private static int resolveStrategy(Object service) {
@@ -225,14 +241,6 @@ public final class WakeLockManager {
         if (wakeLockClass == null)
             return GlobalSettings.WAKE_LOCK_STRATEGY_L2;
 
-        // L0: 需要 mIsFrozen + setFrozenLocked (Android 16+).
-        try {
-            wakeLockClass.getDeclaredField("mIsFrozen");
-            wakeLockClass.getDeclaredMethod("setFrozenLocked", int.class);
-            return GlobalSettings.WAKE_LOCK_STRATEGY_AUTO;
-        } catch (Throwable ignored) {
-        }
-
         // L1: 需要 mDisabled + setDisabled (Android 13+).
         try {
             wakeLockClass.getDeclaredField("mDisabled");
@@ -242,51 +250,6 @@ public final class WakeLockManager {
         }
 
         return GlobalSettings.WAKE_LOCK_STRATEGY_L2;
-    }
-
-    // ---------------------------------------------------------------- L0
-
-    /**
-     * L0: 直接驱动 AOSP 的冻结状态机.
-     *
-     * <p>{@code setFrozenLocked(0)} 让 {@code isFrozenLocked()} 返回 true, 于是
-     * {@code setWakeLockDisabledStateLocked} 命中首行短路把锁置为 disabled;
-     * {@code getWakeLockSummaryFlags} 对 disabled 返回 0, 锁不再贡献 CPU 唤醒位.
-     */
-    private static void applyL0(Object service, AppRecord appRecord, boolean freeze) {
-        Object serviceLock = CakeReflection.getObjectField(service, "mLock");
-        Object rawWakeLocks = CakeReflection.getObjectField(service, "mWakeLocks");
-        if (serviceLock == null || !(rawWakeLocks instanceof List)) {
-            unusable = true;
-            Log.e("WakeLockManager: PowerManagerService.mWakeLocks / mLock 不可用, 已停用 wake lock 管理");
-            return;
-        }
-
-        final List<?> wakeLocks = (List<?>) rawWakeLocks;
-        final int uid = appRecord.getUid();
-        final Set<Integer> pids = freeze ? registerPids(appRecord) : SUSPENDED.remove(uid);
-        if (pids == null || pids.isEmpty())
-            return;
-
-        List<Object> affected = new ArrayList<>();
-        // 持 PowerManagerService.mLock 操作: mWakeLocks 与 mIsFrozen 都由它保护,
-        // updateWakeLockDisabledStatesLocked 也标注了 @GuardedBy("mLock");
-        // 它内部会再调 updatePowerStateLocked(), 同线程重入 synchronized 是允许的.
-        synchronized (serviceLock) {
-            for (Object wakeLock : new ArrayList<>(wakeLocks)) {
-                if (!matches(wakeLock, uid, pids))
-                    continue;
-                // i == 0 表示 frozen (见 PowerManagerService$WakeLock.setFrozenLocked).
-                CakeReflection.callMethod(wakeLock, "setFrozenLocked",
-                        new Class<?>[]{int.class}, freeze ? 0 : 1);
-                affected.add(wakeLock);
-            }
-            if (affected.isEmpty())
-                return;
-            CakeReflection.callMethod(service, "updateWakeLockDisabledStatesLocked",
-                    new Class<?>[]{List.class}, affected);
-        }
-        logApplied(appRecord, freeze, affected.size());
     }
 
     // ---------------------------------------------------------------- L1

@@ -51,7 +51,7 @@ public class GlobalSettings {
      * wake lock 管理的实现策略, 仅用于跨版本验证, 正常运行保持 {@link #WAKE_LOCK_STRATEGY_AUTO}.
      *
      * <ul>
-     *   <li>0 (自动): 按 L0 -> L1 -> L2 顺序探测, 用第一个可用的;</li>
+     *   <li>0 (自动): 按 L1 -> L2 顺序探测, 用第一个可用的 (binder 通路可用时不会走到这里);</li>
      *   <li>1 (强制 L1): {@code setDisabled} + hook {@code setWakeLockDisabledStateLocked},
      *       面向没有 {@code mIsFrozen} 的 Android 13–15;</li>
      *   <li>2 (强制 L2): 从 {@code mWakeLocks} 摘除并用原 IBinder token 重建, 兜底任何版本.</li>

@@ -1,5 +1,7 @@
 package nep.timeline.cirno.services;
 
+import nep.timeline.cirno.GlobalVars;
+import nep.timeline.cirno.configs.settings.GlobalSettings;
 import nep.timeline.cirno.log.Log;
 import nep.timeline.cirno.reflect.CakeReflection;
 
@@ -13,7 +15,8 @@ import nep.timeline.cirno.reflect.CakeReflection;
  *
  * <p>实测(A16/Infinity X, 关闭自定义 WakeLockManager 的干净条件下):
  * 调 {@code freezeBinder(pid, true, 100)} 再写 cgroup, PMS 里该锁自己变成
- * {@code isFrozen=true disabled=true} —— 所以 {@code WakeLockManager} 的 L0 档可以退役.
+ * {@code isFrozen=true disabled=true} —— 所以 {@code WakeLockManager} 不必再手动
+ * 驱动 PMS 的冻结状态机.
  *
  * <p><b>版本差异:</b>
  * <ul>
@@ -41,9 +44,34 @@ public final class FreezerBridge {
     private FreezerBridge() {
     }
 
+    /**
+     * 是否启用 binder freeze.
+     *
+     * <p>复用 {@code wakeLockManagementEnabled}: binder freeze 对用户最直观的效果就是
+     * 「冻结时自动收回 wake lock」, 单独再开一个开关会让两个开关的语义纠缠不清.
+     * 关掉它等于回到"只写 cgroup"的冻结方式.
+     */
+    public static boolean isEnabled() {
+        GlobalSettings settings = GlobalVars.globalSettings;
+        return settings == null || settings.wakeLockManagementEnabled;
+    }
+
+    /**
+     * binder 通路是否已经不可依赖(探测失败 / 运行期异常).
+     *
+     * <p><b>只看探测结果, 不看配置</b>: 如果这里也判断 {@link #isEnabled()}, 那么用户关掉
+     * 开关时 {@code isUnusable()} 会变成 true, 反而让 {@link WakeLockManager} 启用兜底 ——
+     * 与"关闭"的意图正好相反.
+     */
+    public static boolean isUnusable() {
+        return unusable;
+    }
+
     /** 冻结或解冻某个 pid 的 binder. 失败只记日志, 不影响调用方的 cgroup 操作. */
     public static void setFrozen(int pid, boolean freeze) {
-        if (unusable || pid <= 0)
+        if (pid <= 0 || !isEnabled())
+            return;
+        if (unusable)
             return;
 
         try {
