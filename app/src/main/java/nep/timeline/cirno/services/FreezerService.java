@@ -201,6 +201,8 @@ public class FreezerService {
             // 已冻住的那部分进程仍可能持有 PARTIAL wake lock, 必须一并禁用:
             // notifyFrozenLocked 只在「全部进程都冻上」时才调用, 部分冻结走不到那里.
             Handlers.wakelock.post(() -> WakeLockManager.suspend(appRecord));
+            if (wifiMulticastEnabled())
+                Handlers.wakelock.post(() -> WifiMulticastBridge.suspend(appRecord.getUid()));
             syncReportedStateLocked(appRecord);
             return;
         }
@@ -287,6 +289,10 @@ public class FreezerService {
         // 冻结的进程已经不会执行任何用户逻辑, 却仍可能持有 PARTIAL wake lock, 继续阻止 CPU
         // suspend 直到解冻为止. 异步投递: 这里持有 FreezerService.LOCK, 不能直接抢 PMS.mLock.
         Handlers.wakelock.post(() -> WakeLockManager.suspend(appRecord));
+
+        // WiFi 多播锁: 系统只按 uid importance 判断活跃, 冻结不会改变它, 要主动补一次通知.
+        if (wifiMulticastEnabled())
+            Handlers.wakelock.post(() -> WifiMulticastBridge.suspend(appRecord.getUid()));
 
         if (!options.keepNetwork) {
             // 文件选择器 / 网络代理被冻住后断网会直接影响整机可用性; 这些包现在也会被
@@ -392,6 +398,9 @@ public class FreezerService {
         // 而 restore 要抢 PowerManagerService.mLock, 同步调用会构成 AB-BA 死锁.
         if (WakeLockManager.isManaged(appRecord.getUid()))
             Handlers.wakelock.post(() -> WakeLockManager.restore(appRecord));
+        // 解冻侧不看开关: 已经切到 inactive 的多播锁必须切回来, 否则会一直触发多播过滤.
+        if (WifiMulticastBridge.isManaged(appRecord.getUid()))
+            Handlers.wakelock.post(() -> WifiMulticastBridge.restore(appRecord.getUid()));
         appRecord.setFrozen(false);
         appRecord.clearFrozenSince();
         appRecord.resetChildReapState();
@@ -744,5 +753,11 @@ public class FreezerService {
             if (AppConfigs.isFreezeEnabled(appRecord.getPackageName(), appRecord.getUserId()))
                 FreezerHandler.sendFreezeMessageIgnoreMessages(appRecord, interval);
         }
+    }
+
+    /** WiFi 多播锁管理是否启用; 配置未加载时按默认(开启)处理. */
+    private static boolean wifiMulticastEnabled() {
+        GlobalSettings settings = GlobalVars.globalSettings;
+        return settings == null || settings.wifiMulticastManagementEnabled;
     }
 }

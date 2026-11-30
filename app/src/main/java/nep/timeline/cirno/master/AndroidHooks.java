@@ -123,6 +123,9 @@ public class AndroidHooks {
         new WindowViewVisibilityHook(classLoader);
         new WindowAppOpStateInitHook(classLoader);
         new WindowAppOpVisibilityHook(classLoader);
+
+        // WiFi 多播锁走 APEX 的独立 ClassLoader, 这里把 host ClassLoader 传给桥接层.
+        nep.timeline.cirno.services.WifiMulticastBridge.setClassLoader(classLoader);
         new WindowRemoveHook(classLoader);
         // Intent
         new PendingIntentHook(classLoader);

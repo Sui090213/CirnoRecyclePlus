@@ -2,6 +2,8 @@ package nep.timeline.cirno.utils;
 
 import android.os.Process;
 
+import nep.timeline.cirno.services.FreezerBridge;
+
 import java.nio.file.Files;
 import java.nio.file.Paths;
 
@@ -29,6 +31,9 @@ public class FrozenRW {
      * @return true 表示写 cgroup.freeze 成功 (进程可能已退出时会返回 false)
      */
     public static boolean frozen(int uid, int pid) {
+        // 先冻 binder, 后写 cgroup. 顺序反过来时目标进程已被挂起, BINDER_FREEZE 无法排空
+        // 在途同步事务, 内核会返回 -EAGAIN; 而且 binder 冻结是进 cgroup 之前必须完成的.
+        FreezerBridge.setFrozen(pid, true);
         return writeFrozen(uid, pid, 1);
     }
 
@@ -38,6 +43,10 @@ public class FrozenRW {
      * @return true 表示写 cgroup.freeze 成功
      */
     public static boolean thaw(int uid, int pid) {
-        return writeFrozen(uid, pid, 0);
+        // 先解 cgroup, 后解 binder: 让进程恢复调度能力再放行积压的异步事务, 否则唤醒瞬间
+        // 会把冻结期间积压的 oneway 事务一次性灌进尚未被调度的进程里.
+        boolean ok = writeFrozen(uid, pid, 0);
+        FreezerBridge.setFrozen(pid, false);
+        return ok;
     }
 }

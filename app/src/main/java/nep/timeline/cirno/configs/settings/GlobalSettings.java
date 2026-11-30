@@ -38,6 +38,16 @@ public class GlobalSettings {
     public boolean wakeLockManagementEnabled = true;
 
     /**
+     * 冻结时是否把目标应用的 WiFi 多播锁切到 inactive (默认开启).
+     *
+     * <p>被冻结的进程仍持有 MulticastLock 会让 WiFi 一直收 mDNS 帧、无法进 PS 省电
+     * (实测待机 99 mAh/h). 这里通过 {@code WifiMulticastLockManager.handleImportanceChanged}
+     * 替系统补一次 uid importance 通知, 把锁移进 inactive; 解冻时再切回.
+     * 与 {@link #wakeLockManagementEnabled} 分开, 因为 WiFi 这条依赖 APEX 反射, 失败概率更高.
+     */
+    public boolean wifiMulticastManagementEnabled = true;
+
+    /**
      * wake lock 管理的实现策略, 仅用于跨版本验证, 正常运行保持 {@link #WAKE_LOCK_STRATEGY_AUTO}.
      *
      * <ul>
