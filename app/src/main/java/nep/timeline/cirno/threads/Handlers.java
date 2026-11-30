@@ -10,6 +10,14 @@ import nep.timeline.cirno.log.Log;
 
 public class Handlers {
     public static final Handler alarms = makeHandler("Alarms");
+    /**
+     * wake lock 冻结 / 解冻.
+     *
+     * <p>必须与 {@code FreezerService} 的 LOCK 解耦: 解冻路径会在持有 Cirno LOCK 时调用,
+     * 而这里要抢 PowerManagerService.mLock, 直接在 LOCK 内同步调用会形成 AB-BA 死锁.
+     * 同一串行队列也保证同一应用的 suspend / restore 不会乱序.
+     */
+    public static final Handler wakelock = makeHandler("WakeLock");
     public static final Handler network = makeHandler("Network");
     public static final Handler audio = makeHandler("Audio");
     public static final Handler location = makeHandler("Location");

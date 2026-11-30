@@ -281,6 +281,10 @@ fun GeneralSettingsCard(
         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
 
         NetworkSpeedThresholdSection()
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+        WakeLockSwitchRow()
     }
 }
 
@@ -417,6 +421,68 @@ private fun NetworkSpeedThresholdSection() {
             else MaterialTheme.colorScheme.primary
         )
     }
+}
+
+/**
+ * wake lock 管理总开关 (功能级熔断).
+ *
+ * <p>关掉之后冻结不再禁用目标进程的 PARTIAL wake lock
+ * ([nep.timeline.cirno.services.WakeLockManager] 整体停用). 用于某个应用因为唤醒锁
+ * 被禁用而出现异常时一键关闭, 不必逐个应用去改面板里的「冻结时保留 wake lock」.
+ *
+ * <p>写在 `GlobalSettings.wakeLockManagementEnabled` 里, 写入通道与网速阈值一致:
+ * [ConfigWriter] 单线程写队列 + [ConfigWriter.LOCK] 读写锁, 不会和 system_server 的
+ * 配置热重载互相覆盖.
+ */
+@Composable
+private fun WakeLockSwitchRow() {
+    var rootOk by remember { mutableStateOf(true) }
+    var enabled by remember { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                if (!Shell.getShell().isRoot) {
+                    null
+                } else {
+                    synchronized(ConfigWriter.LOCK) { ConfigManager.manager.readConfigSU() }
+                    GlobalVars.globalSettings?.wakeLockManagementEnabled ?: true
+                }
+            }.getOrNull()
+        }
+        if (result == null) {
+            rootOk = false
+        } else {
+            rootOk = true
+            enabled = result
+        }
+    }
+
+    SettingsSwitchRow(
+        title = "冻结时收回 wake lock",
+        subtitle = if (rootOk)
+            "默认开启. 冻结时把这些应用的唤醒锁置为 disabled, 避免它们一直把 CPU 钉醒; 关掉则整体停用这个功能"
+        else
+            "读取配置失败: 需要 root 权限",
+        checked = enabled,
+        onCheckedChange = { value ->
+            enabled = value
+            ConfigWriter.submit {
+                val ok = runCatching {
+                    synchronized(ConfigWriter.LOCK) {
+                        val global = GlobalVars.globalSettings
+                            ?: GlobalSettings().also { GlobalVars.globalSettings = it }
+                        global.wakeLockManagementEnabled = value
+                        ConfigManager.manager.saveConfigSU()
+                    }
+                }.getOrDefault(false)
+                if (!ok) {
+                    // 写失败: 回滚界面状态, 避免显示与磁盘不一致.
+                    enabled = !value
+                }
+            }
+        }
+    )
 }
 
 /**

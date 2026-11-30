@@ -29,6 +29,43 @@ public class GlobalSettings {
     public int networkSpeedThresholdKbps = DEFAULT_NETWORK_SPEED_THRESHOLD_KBPS;
 
     /**
+     * 冻结时是否禁用目标进程的 PARTIAL wake lock (默认开启).
+     *
+     * <p>关掉之后 [nep.timeline.cirno.services.WakeLockManager] 整体停用, 冻结不再碰 wake lock.
+     * 这是一个功能级熔断开关: 万一发现某个应用因为锁被禁用而行为异常, 可以一键关掉全部,
+     * 不必逐个应用去改配置.
+     */
+    public boolean wakeLockManagementEnabled = true;
+
+    /**
+     * 冻结时是否把目标应用的 WiFi 多播锁切到 inactive (默认开启).
+     *
+     * <p>被冻结的进程仍持有 MulticastLock 会让 WiFi 一直收 mDNS 帧、无法进 PS 省电
+     * (实测待机 99 mAh/h). 这里通过 {@code WifiMulticastLockManager.handleImportanceChanged}
+     * 替系统补一次 uid importance 通知, 把锁移进 inactive; 解冻时再切回.
+     * 与 {@link #wakeLockManagementEnabled} 分开, 因为 WiFi 这条依赖 APEX 反射, 失败概率更高.
+     */
+    public boolean wifiMulticastManagementEnabled = true;
+
+    /**
+     * wake lock 管理的实现策略, 仅用于跨版本验证, 正常运行保持 {@link #WAKE_LOCK_STRATEGY_AUTO}.
+     *
+     * <ul>
+     *   <li>0 (自动): 按 L1 -> L2 顺序探测, 用第一个可用的 (binder 通路可用时不会走到这里);</li>
+     *   <li>1 (强制 L1): {@code setDisabled} + hook {@code setWakeLockDisabledStateLocked},
+     *       面向没有 {@code mIsFrozen} 的 Android 13–15;</li>
+     *   <li>2 (强制 L2): 从 {@code mWakeLocks} 摘除并用原 IBinder token 重建, 兜底任何版本.</li>
+     * </ul>
+     *
+     * <p>手改 JSON 测试时配合 {@code wakeLockManagementEnabled=true} 使用. 写成非法值按 0 处理.
+     */
+    public int wakeLockStrategy = WAKE_LOCK_STRATEGY_AUTO;
+
+    public static final int WAKE_LOCK_STRATEGY_AUTO = 0;
+    public static final int WAKE_LOCK_STRATEGY_L1 = 1;
+    public static final int WAKE_LOCK_STRATEGY_L2 = 2;
+
+    /**
      * 校正后的网速豁免阈值 (KB/s); {@code <= 0} 表示关闭网速豁免.
      *
      * <p>为什么在读取处 clamp 而不是在反序列化时改字段: 配置对象是 App 与 system_server
