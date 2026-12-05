@@ -61,6 +61,8 @@ import nep.timeline.cirno.configs.settings.AppOptions
 import nep.timeline.cirno.runtime.AppRuntimeState
 import nep.timeline.cirno.runtime.RuntimeAction
 import nep.timeline.cirno.runtime.RuntimeState
+import nep.timeline.cirno.utils.PKGUtils
+import nep.timeline.cirno.utils.SystemAppGuard
 import java.util.LinkedHashSet
 import java.util.concurrent.ConcurrentHashMap
 
@@ -174,11 +176,17 @@ fun AppSettingsContent(
     }
 
     // 系统应用: 面板里多给一个「允许冻结此系统应用」的放行开关 (默认关闭).
+    // 判断走 PKGUtils.isSystemApp: 有些 OEM 预装包只装在 /product 分区, 没有 FLAG_SYSTEM,
+    // 只按 flags 判断会漏掉 (超级小爱这类就是).
     val isSystemPackage = remember(packageName) {
         runCatching {
-            val info = context.packageManager.getApplicationInfo(packageName, 0)
-            (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+            PKGUtils.isSystemApp(context.packageManager.getApplicationInfo(packageName, 0))
         }.getOrDefault(false)
+    }
+
+    // 硬保护名单里的系统关键组件 (SystemUI / 设置 / 电话 / 内容提供者…): 面板里只读提示, 不放行.
+    val systemHardBlocked = remember(packageName) {
+        SystemAppGuard.isHardBlocked(packageName)
     }
 
     val uiRunning = runtime != null
@@ -406,14 +414,19 @@ fun AppSettingsContent(
             )
             if (isSystemPackage) {
                 // 系统应用默认不冻结 (isProtected 里按 freezeSystemApp 判断); 这里给用户显式放行入口.
+                // 硬保护名单里的包 (SystemUI / 设置 / 电话 / providers.*) 开关直接置灰: 打开了也不会生效.
                 AppSwitchRow(
                     title = "允许冻结此系统应用（高危）",
-                    subtitle = "系统应用默认不冻结。打开后它才会参与自动冻结；" +
-                        "SystemUI / 设置 / 内容提供者等关键组件仍然无法冻结。",
+                    subtitle = if (systemHardBlocked)
+                        "这是系统关键组件，已被硬保护名单挡住，即使打开也不会冻结。"
+                    else
+                        "系统应用默认不冻结。打开后它才会参与自动冻结；" +
+                            "SystemUI / 设置 / 内容提供者等关键组件仍然无法冻结。",
                     checked = current.freezeSystemApp,
                     onCheckedChange = { value ->
                         update { if (value) it.copy(freezeSystemApp = true, enabled = true) else it.copy(freezeSystemApp = false) }
                     },
+                    enabled = !systemHardBlocked,
                 )
             }
         }
@@ -428,31 +441,31 @@ fun AppSettingsContent(
         ) {
             AppSwitchRow(
                 title = "后台播放音频时不冻结",
-                subtitle = "默认开启. 关闭后即使正在放歌 / 放视频也会被冻结 (可能卡声音)",
+                subtitle = "默认关闭. 打开后正在放歌 / 放视频时不会被冻结, 关着时正在播放也可能被冻结",
                 checked = current.keepAudio,
                 onCheckedChange = { value -> update { it.copy(keepAudio = value) } }
             )
             AppSwitchRow(
                 title = "正在使用定位时不冻结",
-                subtitle = "默认开启. 导航 / 轨迹记录被冻住会直接断掉定位; 长期偷跑定位的应用可以关掉",
+                subtitle = "默认关闭. 打开后导航 / 轨迹记录 / 运动类应用在使用定位时不会被冻结",
                 checked = current.keepLocation,
                 onCheckedChange = { value -> update { it.copy(keepLocation = value) } }
             )
             AppSwitchRow(
                 title = "正在录音时不冻结",
-                subtitle = "默认开启. 录音机 / 通话录音被冻住会中断正在写的录音文件",
+                subtitle = "默认关闭. 打开后录音机 / 通话录音在录音时不会被冻结",
                 checked = current.keepRecording,
                 onCheckedChange = { value -> update { it.copy(keepRecording = value) } }
             )
             AppSwitchRow(
                 title = "正在使用 VPN 时不冻结",
-                subtitle = "默认开启. 冻住 VPN 应用会让整机代理 / 分流规则失效 (表现为网全断)",
+                subtitle = "默认关闭. 打开后正在提供 VPN 服务的应用不会被冻结",
                 checked = current.keepVpn,
                 onCheckedChange = { value -> update { it.copy(keepVpn = value) } }
             )
             AppSwitchRow(
                 title = "冻结时保留网络连接",
-                subtitle = "Android 15 及以下冻结时会断掉该应用的网络, 打开后跳过",
+                subtitle = "默认关闭. Android 15 及以下冻结时会断掉该应用的网络; 打开后跳过, 代理 / 长连接类应用建议打开",
                 checked = current.keepNetwork,
                 onCheckedChange = { value -> update { it.copy(keepNetwork = value) } }
             )
@@ -464,7 +477,7 @@ fun AppSettingsContent(
             )
             AppSwitchRow(
                 title = "后台网速高时不冻结",
-                subtitle = "后台下载 / 上传速度超过设置页的全局阈值时跳过冻结; 阈值设为 0 等于关闭",
+                subtitle = "默认关闭. 打开后后台下载 / 上传速度超过设置页的全局阈值时跳过冻结; 阈值设为 0 等于关闭",
                 checked = current.allowNetworkSpeedExemption,
                 onCheckedChange = { value -> update { it.copy(allowNetworkSpeedExemption = value) } }
             )

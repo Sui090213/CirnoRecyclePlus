@@ -92,6 +92,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -114,6 +116,7 @@ import nep.timeline.cirno.configs.checkers.AppConfigs
 import nep.timeline.cirno.runtime.AppRuntimeState
 import nep.timeline.cirno.runtime.RuntimeState
 import nep.timeline.cirno.utils.PKGUtils
+import nep.timeline.cirno.utils.SystemAppGuard
 
 /**
  * 底栏三个页面.
@@ -152,15 +155,21 @@ fun MainScreen() {
     val packageManager = context.packageManager
     val tabsStateHolder = rememberSaveableStateHolder()
     val scope = rememberCoroutineScope()
+    // 切页时用来收掉焦点和输入法: 设置页开着搜索切到别的页面, 键盘要跟着消失.
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     fun getInstalledApps(context: Context): List<ApplicationInfo> {
         val pm = context.packageManager
+        // 「显示系统软件」打开时列出全部已安装的包 (SystemUI / 设置 / 桌面 / 相册 / 超级小爱…),
+        // 一个都不藏: 关键组件只是显示出来, 冻结仍然被硬保护名单挡住.
+        // 关着的时候只列用户应用, Google 全家桶例外 (需要在面板里单独放行后才会冻结).
+        val showSystemApps = AppPrefs.showSystemApps
         // 列表不需要每个应用的 meta-data；传 0 可以少解析一遍 manifest，启动更快.
         return pm.getInstalledApplications(0).filter {
-            // Google 全家桶默认受保护, 但仍要显示在列表里: 用户可能不使用 FCM,
-            // 需要在应用详情里单独打开「允许冻结 Google 服务」.
-            CommonConstants.isGoogleFamily(it.packageName) ||
-                (!CommonConstants.isWhitelistApps(it.packageName) && !PKGUtils.isSystemApp(it))
+            if (showSystemApps)
+                return@filter true
+            CommonConstants.isGoogleFamily(it.packageName) || !PKGUtils.isSystemApp(it)
         }
     }
 
@@ -218,7 +227,8 @@ fun MainScreen() {
         appsLoading = false
     }
 
-    LaunchedEffect(Unit) {
+    // 首次加载; 以及在设置里切换「显示系统软件」后自动重读列表 (开关本身是 snapshot state).
+    LaunchedEffect(AppPrefs.showSystemApps) {
         reloadPermissionsAndApps()
     }
 
@@ -330,7 +340,15 @@ fun MainScreen() {
                     searchQuery = searchQuery,
                     onSearchQueryChange = { searchQuery = it },
                     tab = tab,
-                    onTabChange = { tab = it },
+                    onTabChange = { newTab ->
+                        if (newTab != tab) {
+                            // 离开当前页面前先清焦点 + 收键盘: 否则停在设置页搜索框里的输入法
+                            // 会跟着切到别的页面, 切回来也不会自动收起.
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            tab = newTab
+                        }
+                    },
                     runtime = runtime,
                     rootOk = rootOk.value,
                     configOk = configOk.value,
@@ -769,6 +787,8 @@ private fun AppItem(
 
     // 内存: system_server 约 15 秒采样一次并量化到 1 MB; 0 表示读不到, 不显示.
     val isSystemApp = PKGUtils.isSystemApp(appInfo)
+    // 硬保护名单里的系统关键组件 (SystemUI / 设置 / 电话 / 内容提供者…): 显示但永远不能冻结.
+    val hardBlocked = SystemAppGuard.isHardBlocked(appInfo.packageName)
 
     val memoryBytes = appState?.memoryBytes ?: 0L
     val memoryLabel = remember(memoryBytes) {
@@ -849,7 +869,21 @@ private fun AppItem(
                             maxLines = 1
                         )
                     }
-                    if (isSystemApp) {
+                    if (hardBlocked) {
+                        // 硬保护名单: 显示了也不能冻, 直接标出来, 免得以为打开开关就能冻 SystemUI.
+                        Text(
+                            text = "不可冻结",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                                    RoundedCornerShape(6.dp),
+                                )
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    } else if (isSystemApp) {
                         // 系统应用标记: 提醒这是系统包, 冻结需要在面板里单独放行.
                         Text(
                             text = "系统",

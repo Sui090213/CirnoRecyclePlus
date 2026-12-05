@@ -272,8 +272,9 @@ fun GeneralSettingsCard(
         var showSystemConfirm by remember { mutableStateOf(false) }
         SettingsSwitchRow(
             title = "显示系统软件（高危）",
-            subtitle = "打开后软件列表会列出系统应用。系统应用默认不冻结，需要在应用面板里逐个放行；" +
-                "SystemUI / 设置 / 内容提供者等关键组件永远无法冻结。",
+            subtitle = "打开后软件列表会列出全部已安装应用（含系统应用，如小爱 / 超级小爱、相册、天气、" +
+                "甚至 SystemUI / 设置 / 桌面）。系统应用默认不冻结，需要在应用面板里逐个放行；" +
+                "关键组件会标「不可冻结」。切换后列表会自动重读。",
             checked = AppPrefs.showSystemApps,
             onCheckedChange = { value ->
                 if (value) showSystemConfirm = true else AppPrefs.updateShowSystemApps(false)

@@ -11,16 +11,18 @@ import nep.timeline.cirno.configs.settings.ApplicationSettings
 
 /**
  * 单应用冻结选项的不可变快照 (Compose 只有不可变对象才能可靠触发重组).
+ *
+ * <p>默认值和 [AppOptions] 必须保持一致: 「冻结豁免」类开关默认关闭, 由用户自己在面板里打开.
  */
 data class AppOptionsValue(
     val enabled: Boolean = true,
-    val keepAudio: Boolean = true,
-    val keepNetwork: Boolean = true,
+    val keepAudio: Boolean = false,
+    val keepNetwork: Boolean = false,
     val keepAlarms: Boolean = false,
-    val keepLocation: Boolean = true,
-    val keepRecording: Boolean = true,
-    val keepVpn: Boolean = true,
-    val allowNetworkSpeedExemption: Boolean = true,
+    val keepLocation: Boolean = false,
+    val keepRecording: Boolean = false,
+    val keepVpn: Boolean = false,
+    val allowNetworkSpeedExemption: Boolean = false,
     val allowReclaim: Boolean = true,
     val wakeOnPush: Boolean = true,
     val allowFreezeGoogle: Boolean = false,

@@ -15,6 +15,8 @@
   - 404 视为「暂时没有公告」，只有真正连不上才显示红色提醒条；
   - 每次发版时把当期的 `announcement.json`（`id` 用发布日期或版本号，改 `id` 才算新公告）一并提交到仓库根目录，
     用户要求"以后公告文件也自动上传"，所以这一步默认执行，不用再问。
+  - 呈现方式由 `level` 决定：`critical` / `urgent` / `emergency` / `alert` / `high` = **紧急公告**（全屏通知，
+    点「我知道了」才消失，确认前不写「已读」）；其余（`info` / `warn` …）= 顶部小横条 + 点击展开详情。
 - 发布统一由 Lead 通过 GitHub Git Data API 完成：blobs → tree → commit → 更新 `main` → 建 tag；
   本机没有 `.git`，不要尝试 `git` 命令。
 

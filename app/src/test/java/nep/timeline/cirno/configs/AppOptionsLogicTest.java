@@ -24,11 +24,15 @@ public class AppOptionsLogicTest {
         AppOptions options = new AppOptions();
 
         assertTrue("默认参与冻结", options.enabled);
-        assertTrue("默认播放音频时跳过冻结", options.keepAudio);
+        assertFalse("冻结豁免类开关默认全关: 播放音频", options.keepAudio);
         assertTrue("默认允许内存回收", options.allowReclaim);
         assertTrue("默认收到推送时解冻", options.wakeOnPush);
         assertFalse("默认不允许冻结 Google 服务", options.allowFreezeGoogle);
-        assertTrue("1.4.1 起默认保留网络, 避免 socketDestroy 断网", options.keepNetwork);
+        assertFalse("冻结豁免类开关默认全关: 保留网络", options.keepNetwork);
+        assertFalse("冻结豁免类开关默认全关: 定位", options.keepLocation);
+        assertFalse("冻结豁免类开关默认全关: 录音", options.keepRecording);
+        assertFalse("冻结豁免类开关默认全关: VPN", options.keepVpn);
+        assertFalse("冻结豁免类开关默认全关: 网速豁免", options.allowNetworkSpeedExemption);
         assertFalse("默认不保留闹钟", options.keepAlarms);
         assertEquals(AppOptions.PROCESS_MODE_ALL, options.processMode);
     }
@@ -113,7 +117,7 @@ public class AppOptionsLogicTest {
         AppOptions options = gson.fromJson("{}", AppOptions.class);
         assertNotNull(options);
         assertTrue(options.enabled);
-        assertTrue(options.keepAudio);
+        assertFalse("旧配置缺省时冻结豁免关闭", options.keepAudio);
         assertTrue("旧配置缺省时默认推送唤醒", options.wakeOnPush);
         assertFalse("旧配置缺省时默认不冻结 Google 服务", options.allowFreezeGoogle);
         assertNotNull(options.selected());

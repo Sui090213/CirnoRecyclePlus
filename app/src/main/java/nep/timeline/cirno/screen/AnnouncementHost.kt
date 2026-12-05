@@ -1,5 +1,6 @@
 package nep.timeline.cirno.screen
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -64,6 +66,8 @@ import nep.timeline.cirno.client.AppPrefs
  * <ul>
  *     <li>启动后在后台拉一次公告, **5 秒超时**, 不阻塞、不打断用户操作;</li>
  *     <li>拿到且是新公告 → 顶部小横条, 点击在原界面上展开二级悬浮卡片, 同时压暗背景;</li>
+ *     <li>level 为 critical / urgent / emergency / alert / high 的**紧急公告** → 全屏通知
+ *         (压暗整屏 + 居中大卡片, 点「我知道了」或返回键才消失, 确认前不写入「已读」);</li>
  *     <li>拉取失败 → 红色提醒横条, 3 秒后自动消失 (用户点了也可以手动关);</li>
  *     <li>已经看过同一条 (id 相同) 不再重复弹.</li>
  * </ul>
@@ -74,17 +78,27 @@ fun AnnouncementHost(content: @Composable () -> Unit) {
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var visible by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
+    // 紧急公告: 全屏通知, 点「我知道了」才消失; 关掉之前不写入「已读」, 下次启动还会再提醒.
+    var urgent by remember { mutableStateOf(false) }
 
     // 只在进入 App 时拉一次; 失败走红色提醒, 不重试 (避免用户看着界面时反复闪现).
     LaunchedEffect(Unit) {
         val result = withContext(Dispatchers.IO) { AnnouncementChecker.fetch() }
         when (result) {
             is AnnouncementChecker.Result.Available -> {
-                if (AppPrefs.lastAnnouncementId() != result.announcement.id) {
-                    announcement = result.announcement
+                val item = result.announcement
+                if (AppPrefs.lastAnnouncementId() != item.id) {
+                    announcement = item
                     errorMessage = null
-                    visible = true
-                    AppPrefs.markAnnouncementSeen(result.announcement.id)
+                    if (AnnouncementChecker.isUrgent(item.level)) {
+                        // 紧急公告: 不弹小横条, 直接全屏通知; 先不标记已读.
+                        visible = false
+                        urgent = true
+                    } else {
+                        visible = true
+                        urgent = false
+                        AppPrefs.markAnnouncementSeen(item.id)
+                    }
                 }
             }
 
@@ -108,9 +122,9 @@ fun AnnouncementHost(content: @Composable () -> Unit) {
     Box(modifier = Modifier.fillMaxSize()) {
         content()
 
-        // 公告横条 (成功): 小横条, 点击展开二级面板.
+        // 公告横条 (成功): 小横条, 点击展开二级面板. 紧急公告走下面的全屏通知, 不再显示横条.
         AnimatedVisibility(
-            visible = visible && announcement != null,
+            visible = visible && announcement != null && !urgent,
             enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter),
@@ -154,6 +168,20 @@ fun AnnouncementHost(content: @Composable () -> Unit) {
                 AnnouncementDetail(
                     announcement = item,
                     onDismiss = { expanded = false },
+                )
+            }
+        }
+
+        // 紧急公告: 全屏通知 (压暗整屏 + 居中大卡片), 点「我知道了」或返回键才消失.
+        if (urgent) {
+            announcement?.let { item ->
+                UrgentAnnouncementNotice(
+                    announcement = item,
+                    onDismiss = {
+                        // 这时候才写入「已读」: 用户没确认过的话, 下次启动继续提醒.
+                        AppPrefs.markAnnouncementSeen(item.id)
+                        urgent = false
+                    },
                 )
             }
         }
@@ -282,6 +310,92 @@ private fun AnnouncementDetail(announcement: Announcement, onDismiss: () -> Unit
                             Text("查看详情")
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 紧急公告: 全屏通知.
+ *
+ * <p>压暗整个界面, 中间一张大卡片: 红色「紧急公告」标签 + 标题 + 正文 (可滚动) + 「我知道了」.
+ * 点卡片外的空白处不会关闭 (必须明确确认), 但返回键等同于点「我知道了」——避免把用户困住.
+ */
+@Composable
+private fun UrgentAnnouncementNotice(announcement: Announcement, onDismiss: () -> Unit) {
+    val uriHandler = LocalUriHandler.current
+
+    BackHandler { onDismiss() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.62f))
+            // 空白处点击不关闭: 紧急公告要点一次「我知道了」才算确认.
+            .pointerInput(Unit) { detectTapGestures(onTap = {}) },
+        contentAlignment = Alignment.Center,
+    ) {
+        Card(
+            // 卡片自己消费点击, 避免事件穿透到下面的界面.
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .pointerInput(Unit) { detectTapGestures(onTap = {}) },
+            shape = MaterialTheme.shapes.extraLarge,
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ),
+        ) {
+            Column(modifier = Modifier.padding(24.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Filled.Warning,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "紧急公告",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = announcement.title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (announcement.body.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = announcement.body,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .heightIn(max = 380.dp)
+                            .verticalScroll(rememberScrollState()),
+                    )
+                }
+                if (!announcement.url.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TextButton(onClick = {
+                        runCatching { uriHandler.openUri(announcement.url) }
+                    }) {
+                        Text("查看详情")
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.large,
+                ) {
+                    Text("我知道了")
                 }
             }
         }

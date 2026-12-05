@@ -112,7 +112,7 @@ public class FreezerService {
         if (appState.isOverlay())
             return;
         // 定位 / 录音 / VPN 三项保护以前是写死的, 现在按应用选项分别控制:
-        // 默认值都是 true, 所以老配置 (缺字段) 的行为和以前完全一致.
+        // 默认全部关闭 (2.0.0 起), 要豁免就得在应用面板的「冻结选项」里自己打开.
         // 用户显式允许冻结 Google 服务时仍然跳过这三项 (保持原有 forceGoogle 语义).
         if (!forceGoogle && appState.isLocation() && options.keepLocation)
             return;
@@ -120,7 +120,7 @@ public class FreezerService {
             return;
         if (!forceGoogle && appState.isVpn() && options.keepVpn)
             return;
-        // 正在后台播放音频: 默认跳过 (关掉该应用的「播放音频时不冻结」后才会冻).
+        // 正在后台播放音频: 默认不豁免 (打开该应用的「后台播放音频时不冻结」后才跳过).
         if (appState.isAudio() && options.keepAudio)
             return;
 

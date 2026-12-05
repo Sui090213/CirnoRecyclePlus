@@ -10,6 +10,11 @@ import java.util.Set;
  * 的 {@code appOptions} 字段里 (key 是 {@code packageName#userId}).
  * 新增字段必须给合理默认值, 否则旧配置文件反序列化后是 0 / null, 行为会变得很奇怪.
  *
+ * <p>「冻结豁免」类开关 ({@link #keepAudio} / {@link #keepLocation} / {@link #keepRecording} /
+ * {@link #keepVpn} / {@link #keepNetwork} / {@link #allowNetworkSpeedExemption}) 默认全部关闭:
+ * 模块默认按最激进的方式冻结, 要豁免哪些情况由用户在应用面板的「冻结选项」里自己打开.
+ * 内存回收 ({@link #allowReclaim}) 和推送解冻 ({@link #wakeOnPush}) 属于独立功能, 仍默认开启.
+ *
  * <p>白名单应用: 整应用不参与自动冻结, 但如果 {@link #processMode} 是「只冻选中 / 排除选中」,
  * 子进程仍会按规则部分冻结 (主进程永远保留), 详见 FreezerService.
  */
@@ -27,19 +32,18 @@ public class AppOptions {
     /**
      * 后台播放音频时是否跳过冻结.
      *
-     * <p>默认开启, 与 Cirno 原有行为一致: 正在放歌 / 放视频的应用冻结了会卡声音.
-     * 关掉之后即使正在播放音频也会被冻结 (少数滥用音频的应用可以这样治).
+     * <p>默认关闭, 由用户自己选择: 打开后正在放歌 / 放视频的应用不会被冻结,
+     * 关着时即使正在播放音频也会被冻结.
      */
-    public boolean keepAudio = true;
+    public boolean keepAudio = false;
 
     /**
      * 冻结时是否保留网络连接 (Android 15 及以下会调用 socketDestroy, 打开后跳过).
      *
-     * <p>1.4.1 起默认 true: 断网副作用太大, 而且 socketDestroy 不会移除 iptables/nftables
-     * 规则, 代理/防火墙类应用被冻结后会出现「规则还在但整机网络不可用」.
-     * 旧配置文件里的 false 仍然生效, 但网络代理/文件选择器现在会被 isProtected 直接挡住.
+     * <p>默认关闭, 由用户自己选择: 打开后冻结时不断开该应用的网络,
+     * 代理 / 防火墙 / 长连接类应用建议打开; 关着时按系统行为断网.
      */
-    public boolean keepNetwork = true;
+    public boolean keepNetwork = false;
 
     /** 冻结时是否保留闹钟 (默认移除, 打开后不移除, 推送类应用可以这样保活). */
     public boolean keepAlarms = false;
@@ -47,41 +51,38 @@ public class AppOptions {
     /**
      * 正在使用定位时是否跳过冻结.
      *
-     * <p>默认开启, 与改造前的硬编码行为完全一致 (以前代码里写死「定位中不冻结」):
-     * 导航 / 轨迹记录 / 运动类应用被冻住后定位会直接中断, 恢复时要重新申请.
-     * 关掉之后即使应用正在使用定位也会被冻结 (少数长期偷跑定位的应用可以这样治).
+     * <p>默认关闭, 由用户自己选择: 打开后导航 / 轨迹记录 / 运动类应用在使用定位时不会被冻结;
+     * 关着时即使正在使用定位也会被冻结.
      *
      * <p>注意: 用户显式打开 {@link #allowFreezeGoogle} 的 Google 服务不受这里影响,
      * 保持原来「允许冻结 Google 服务时跳过这三项保护」的语义.
      */
-    public boolean keepLocation = true;
+    public boolean keepLocation = false;
 
     /**
      * 正在录音时是否跳过冻结.
      *
-     * <p>默认开启 (以前写死): 录音机 / 通话录音 / 语音备忘被冻住会直接断掉正在写的录音文件.
-     * 关掉之后即使正在录音也会被冻结.
+     * <p>默认关闭, 由用户自己选择: 打开后录音机 / 通话录音 / 语音备忘在录音时不会被冻结;
+     * 关着时即使正在录音也会被冻结.
      */
-    public boolean keepRecording = true;
+    public boolean keepRecording = false;
 
     /**
      * 正在使用 VPN 时是否跳过冻结.
      *
-     * <p>默认开启 (以前写死): 冻住 VPN 应用会让整机代理 / 分流规则失效, 表现是「网全断」.
-     * 关掉之后即使应用正在提供 VPN 服务也会被冻结.
+     * <p>默认关闭, 由用户自己选择: 打开后正在提供 VPN 服务的应用不会被冻结;
+     * 关着时 VPN 应用也会被冻结 (表现为代理 / 分流失效).
      */
-    public boolean keepVpn = true;
+    public boolean keepVpn = false;
 
     /**
      * 是否允许「网速过高时跳过冻结」.
      *
-     * <p>应用正在高速下载 / 上传 (例如商店更新、网盘同步、推送长连接在拉数据) 时先不冻结,
-     * 等网速降下来再冻, 否则会把传输打断. 阈值是全局的, 见
-     * {@link GlobalSettings#networkSpeedThresholdKbps} (该值小于等于 0 时本开关不生效).
-     *
-     * <p>默认开启: 只影响「后台有真实流量」的应用, 平时不会额外豁免任何东西.
+     * <p>默认关闭, 由用户自己选择: 打开后应用正在高速下载 / 上传时先不冻结,
+     * 等网速降下来再冻. 阈值是全局的, 见 {@link GlobalSettings#networkSpeedThresholdKbps}
+     * (该值小于等于 0 时本开关不生效).
      */
-    public boolean allowNetworkSpeedExemption = true;
+    public boolean allowNetworkSpeedExemption = false;
 
     /** 是否允许内存回收模块回收这个应用的 cgroup 内存. */
     public boolean allowReclaim = true;

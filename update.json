@@ -1,8 +1,8 @@
 {
-  "version": "v2.0.0",
-  "versionCode": 20000,
-  "zipUrl": "https://github.com/Sui090213/CirnoRecyclePlus/releases/download/v2.0.0/Cirno-Recycle-Plus-v2.0.0.zip",
-  "apkUrl": "https://github.com/Sui090213/CirnoRecyclePlus/releases/download/v2.0.0/Cirno-Recycle-Plus-v2.0.0.apk",
-  "releaseUrl": "https://github.com/Sui090213/CirnoRecyclePlus/releases/tag/v2.0.0",
+  "version": "v2.0.1",
+  "versionCode": 20100,
+  "zipUrl": "https://github.com/Sui090213/CirnoRecyclePlus/releases/download/v2.0.1/Cirno-Recycle-Plus-v2.0.1.zip",
+  "apkUrl": "https://github.com/Sui090213/CirnoRecyclePlus/releases/download/v2.0.1/Cirno-Recycle-Plus-v2.0.1.apk",
+  "releaseUrl": "https://github.com/Sui090213/CirnoRecyclePlus/releases/tag/v2.0.1",
   "changelog": "https://raw.githubusercontent.com/Sui090213/CirnoRecyclePlus/main/CHANGELOG.md"
 }

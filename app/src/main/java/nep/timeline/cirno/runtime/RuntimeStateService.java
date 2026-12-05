@@ -603,7 +603,7 @@ public final class RuntimeStateService {
             if (appState.isAudio() && options.keepAudio)
                 return "应用正在后台播放音频, 按设置不冻结: " + name;
             // 定位 / 录音 / VPN 保护以前是写死的, 现在跟自动冻结一样按应用选项控制
-            // (默认 true, 老配置行为不变); 允许冻结 Google 服务时仍然跳过这三项.
+            // (2.0.0 起默认全部关闭, 要豁免得用户自己打开); 允许冻结 Google 服务时仍然跳过这三项.
             if (!forceGoogle && appState.isRecording() && options.keepRecording)
                 return "应用正在录音, 按设置不冻结: " + name;
             if (!forceGoogle && appState.isLocation() && options.keepLocation)

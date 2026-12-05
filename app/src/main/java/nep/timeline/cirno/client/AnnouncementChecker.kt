@@ -9,13 +9,18 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** 一条远程公告. */
+/**
+ * 一条远程公告.
+ *
+ * <p>[level] 决定呈现方式: `critical` / `urgent` / `emergency` / `alert` / `high` 这类
+ * **紧急**公告用全屏通知 (必须点「我知道了」才消失), 其余 (info / warn …) 只是顶部小横条.
+ */
 data class Announcement(
     /** 公告唯一标识; 换了这个 id 才算「有新公告」. */
     val id: String,
     val title: String,
     val body: String,
-    /** info / warn / critical, 决定横幅配色. */
+    /** info / warn / critical …: 决定呈现方式和配色. */
     val level: String,
     /** 可选的详情链接 (点击「查看详情」时打开浏览器). */
     val url: String?,
@@ -24,9 +29,9 @@ data class Announcement(
 /**
  * 远程公告拉取.
  *
- * <p>地址固定为 Cloudflare Worker（`blue-cherry-c4b1.flingr.workers.dev`），App 每次启动时
- * 在后台拉一次，**5 秒超时**：拿到就顶部显示一条小横条，拿不到就显示一条红色提醒（3 秒后自动消失），
- * 绝不阻塞界面，也不弹「必须处理」的对话框.
+ * <p>地址是仓库根目录的 `announcement.json` (raw.githubusercontent 优先, 失败换 jsDelivr 镜像),
+ * App 每次启动时在后台拉一次，**5 秒超时**：普通公告在顶部显示一条小横条，紧急公告
+ * (见 [isUrgent]) 用全屏通知；拿不到就显示一条红色提醒（3 秒后自动消失），绝不阻塞界面.
  *
  * <p>服务端返回的 JSON 兼容几种常见形状（都只取第一条）：
  * ```json
@@ -52,6 +57,19 @@ object AnnouncementChecker {
     /** 总超时: 5 秒内拿不到 (含换备用地址) 就按「链接不到」处理. */
     private const val TIMEOUT_MS = 5000
     private const val MAX_BYTES = 64 * 1024
+
+    /**
+     * 算作「紧急公告」的 level 值.
+     *
+     * <p>紧急公告用全屏通知 (压暗整屏 + 居中大卡片, 点「我知道了」才消失), 其余走顶部小横条.
+     * 服务端写 `critical` / `urgent` / `emergency` 都可以, 大小写不敏感.
+     */
+    private val URGENT_LEVELS = setOf("critical", "urgent", "emergency", "alert", "high")
+
+    /** 这条公告是不是紧急公告 (决定全屏通知还是小横条). */
+    fun isUrgent(level: String?): Boolean {
+        return level != null && level.trim().lowercase() in URGENT_LEVELS
+    }
 
     sealed class Result {
         /** 拿到了公告. */

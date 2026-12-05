@@ -57,6 +57,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -314,7 +315,11 @@ fun SettingsScreen(
     // 搜索状态: 关闭搜索或清空输入都会恢复全部卡片; 用 rememberSaveable 保证切 Tab / 旋屏不丢.
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    // 只有用户主动点开搜索时才自动弹键盘; 切到别的 Tab 再切回来不能重新抢焦点.
+    var searchAutoFocus by rememberSaveable { mutableStateOf(false) }
     val searchFocusRequester = remember { FocusRequester() }
+    // 关闭搜索时主动收一次键盘 (输入框被移出 composition 时输入法不一定跟着收).
+    val focusManager = LocalFocusManager.current
 
     // 「关于」板块需要运行时状态: MainScreen 一般会把轮询结果传进来; 没传时在设置页补读一次,
     // 只读一次、不轮询, 避免设置页再开一条 root shell.
@@ -537,8 +542,12 @@ fun SettingsScreen(
                     actions = {
                         IconButton(onClick = {
                             searchOpen = !searchOpen
-                            if (!searchOpen)
+                            // 刚点开才自动聚焦; 关闭时把焦点和键盘一起收掉.
+                            searchAutoFocus = searchOpen
+                            if (!searchOpen) {
                                 searchQuery = ""
+                                focusManager.clearFocus(force = true)
+                            }
                         }) {
                             Icon(
                                 imageVector = Icons.Filled.Search,
@@ -550,9 +559,14 @@ fun SettingsScreen(
 
                 // 搜索框: 展开在顶栏下方, 胶囊形状; 输入即过滤, 关闭 / 清空恢复全部卡片.
                 if (searchOpen) {
-                    LaunchedEffect(Unit) {
-                        // 展开后自动聚焦并弹出键盘; 节点还没挂载时 requestFocus 会抛异常, 忽略即可.
-                        runCatching { searchFocusRequester.requestFocus() }
+                    LaunchedEffect(searchAutoFocus) {
+                        // 只有「用户刚点开搜索」这一次才自动聚焦并弹出键盘;
+                        // 从别的页面切回来时 searchAutoFocus 已经是 false, 不会再抢焦点.
+                        if (searchAutoFocus) {
+                            // 节点还没挂载时 requestFocus 会抛异常, 忽略即可.
+                            runCatching { searchFocusRequester.requestFocus() }
+                            searchAutoFocus = false
+                        }
                     }
                     Row(
                         modifier = Modifier
@@ -582,7 +596,9 @@ fun SettingsScreen(
                         )
                         TextButton(onClick = {
                             searchQuery = ""
+                            searchAutoFocus = false
                             searchOpen = false
+                            focusManager.clearFocus(force = true)
                         }) {
                             Text("取消")
                         }
