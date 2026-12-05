@@ -1,7 +1,7 @@
 {
   "id": "2026",
-  "level": "high",
-  "title": "公告测试",
-  "body": "本次更新：\n• 新增远程公告（启动时后台检测，不打断使用）\n• 首页新增「框架检测」：LSPosed / 模块启用 / system_server 注入\n• 小米 millet 卡片改为「ROM 里真有组件且真实激活」才显示\n• 新增系统应用显示与逐应用冻结放行（默认不冻结，关键组件硬保护）\n• 修复打开设置页闪退、软件列表读不到时无限转圈\n• 版本号 2.0.0（APK versionCode 17，模块 20000）",
+  "level": "info",
+  "title": "要不要加群啊",
+  "body": "QQ群号145887611，刚创来聊天呗",
   "url": "https://github.com/Sui090213/CirnoRecyclePlus"
 }
