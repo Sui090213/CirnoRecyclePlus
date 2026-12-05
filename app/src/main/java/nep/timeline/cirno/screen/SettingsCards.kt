@@ -111,15 +111,6 @@ fun AppearanceSettingsCard() {
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
 
-        SettingsSwitchRow(
-            title = "悬浮底栏",
-            subtitle = "底部导航栏改成圆角悬浮胶囊样式；关闭后恢复经典的全宽贴底底栏",
-            checked = AppPrefs.floatingBottomBar,
-            onCheckedChange = { AppPrefs.updateFloatingBottomBar(it) }
-        )
-
-        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
-
         Text(text = "主题色", style = MaterialTheme.typography.bodyLarge)
         Spacer(Modifier.size(8.dp))
         if (AppPrefs.monetEnabled) {
@@ -277,6 +268,41 @@ fun GeneralSettingsCard(
             checked = AppPrefs.showInactiveProcesses,
             onCheckedChange = { AppPrefs.updateShowInactiveProcesses(it) }
         )
+
+        var showSystemConfirm by remember { mutableStateOf(false) }
+        SettingsSwitchRow(
+            title = "显示系统软件（高危）",
+            subtitle = "打开后软件列表会列出系统应用。系统应用默认不冻结，需要在应用面板里逐个放行；" +
+                "SystemUI / 设置 / 内容提供者等关键组件永远无法冻结。",
+            checked = AppPrefs.showSystemApps,
+            onCheckedChange = { value ->
+                if (value) showSystemConfirm = true else AppPrefs.updateShowSystemApps(false)
+            }
+        )
+        if (showSystemConfirm) {
+            AlertDialog(
+                onDismissRequest = { showSystemConfirm = false },
+                title = { Text("显示系统软件？") },
+                text = {
+                    Text(
+                        "这是高危选项：冻结系统应用可能导致系统界面崩溃、输入法失效、通知异常，" +
+                            "严重时甚至无法正常开机。\n\n" +
+                            "开启后系统应用默认不参与冻结，需要你在每个应用的面板里单独打开" +
+                            "「允许冻结此系统应用」。确定开启吗？",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showSystemConfirm = false
+                        AppPrefs.updateShowSystemApps(true)
+                    }) { Text("仍然开启") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showSystemConfirm = false }) { Text("取消") }
+                },
+            )
+        }
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
 
@@ -497,11 +523,23 @@ fun XiaomiCompatCard() {
 
     LaunchedEffect(Unit) { refresh() }
 
+    // 展示规则 (2026-12-05):
+    //   1. 先看 ROM 里到底有没有 millet 组件 (文件 / 属性 / 服务 / 内核模块);
+    //      没有就整张卡不出现 —— 很多第三方 ROM 只是复用了原厂内核, 用户看到「小米兼容」
+    //      会以为需要处理, 实际 ROM 里根本没有这套东西.
+    //   2. 有组件时再看 millet 是否**真实激活** (用户态 Greeze 服务在跑 / persist 属性为真);
+    //      只加载了 permanent 内核模块不算激活, 这时卡片也不出现, 避免误报冲突.
+    //   3. 检测还没返回时同样不占位, 避免卡片一闪而过.
+    val currentStatus = status ?: return
+    if (!currentStatus.present || !currentStatus.active)
+        return
+
     SettingsCard("小米 millet 兼容") {
         Text(
-            text = "MIUI / HyperOS 自带的 millet（Greeze）冻结服务和本模块会互相抢后台进程，" +
-                "导致反复冻结 / 解冻、功耗升高。模块会在刷入时区分「只是存在」和「正在运行」，" +
-                "只有检测到运行中的 millet 才会自动禁用；也可以在这里手动切换。",
+            text = "检测到本机 ROM 带 millet（Greeze）并且正在运行，它和本模块会互相抢后台进程，" +
+                "表现为反复冻结 / 解冻、功耗升高。默认走和上游 Cirno 一样的「共存」方案：" +
+                "不强行卸载内核模块，而是在 millet 的 Binder 转发 / 网络 / 信号上报路径上解冻，" +
+                "让两边不打架；只有 persist 属性或分区里的 .ko 真正可控时才尝试禁用。",
             style = MaterialTheme.typography.bodySmall
         )
 
@@ -654,7 +692,7 @@ internal fun SettingsCard(
     title: String,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
                 text = title,

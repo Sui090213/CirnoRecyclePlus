@@ -19,10 +19,10 @@ configure<ApplicationExtension> {
         applicationId = "com.flyingr.cirnorecycle"
         minSdk = 31
         targetSdk = 36
-        versionCode = 16
+        versionCode = 17
         // v1.7: 网速阈值豁免、豁免项下放给用户、悬浮底栏（可切回旧样式）、
         // 修复切回已冻结应用画面卡死、列表显示内存占用、millet 假成功修正.
-        versionName = "1.7.1"
+        versionName = "2.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

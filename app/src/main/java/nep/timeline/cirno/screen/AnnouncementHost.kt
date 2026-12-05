@@ -1,0 +1,289 @@
+package nep.timeline.cirno.screen
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import nep.timeline.cirno.client.Announcement
+import nep.timeline.cirno.client.AnnouncementChecker
+import nep.timeline.cirno.client.AppPrefs
+
+/**
+ * 远程公告宿主: 包住整个 App 内容, 在顶部叠加一条公告横条.
+ *
+ * <p>行为约定:
+ * <ul>
+ *     <li>启动后在后台拉一次公告, **5 秒超时**, 不阻塞、不打断用户操作;</li>
+ *     <li>拿到且是新公告 → 顶部小横条, 点击在原界面上展开二级悬浮卡片, 同时压暗背景;</li>
+ *     <li>拉取失败 → 红色提醒横条, 3 秒后自动消失 (用户点了也可以手动关);</li>
+ *     <li>已经看过同一条 (id 相同) 不再重复弹.</li>
+ * </ul>
+ */
+@Composable
+fun AnnouncementHost(content: @Composable () -> Unit) {
+    var announcement by remember { mutableStateOf<Announcement?>(null) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var visible by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
+
+    // 只在进入 App 时拉一次; 失败走红色提醒, 不重试 (避免用户看着界面时反复闪现).
+    LaunchedEffect(Unit) {
+        val result = withContext(Dispatchers.IO) { AnnouncementChecker.fetch() }
+        when (result) {
+            is AnnouncementChecker.Result.Available -> {
+                if (AppPrefs.lastAnnouncementId() != result.announcement.id) {
+                    announcement = result.announcement
+                    errorMessage = null
+                    visible = true
+                    AppPrefs.markAnnouncementSeen(result.announcement.id)
+                }
+            }
+
+            is AnnouncementChecker.Result.Failed -> {
+                errorMessage = result.message
+                visible = true
+            }
+
+            AnnouncementChecker.Result.Empty -> Unit
+        }
+    }
+
+    // 红色提醒: 用户 3 秒内不点就自动消失.
+    LaunchedEffect(visible, errorMessage) {
+        if (visible && errorMessage != null) {
+            delay(3000)
+            visible = false
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        content()
+
+        // 公告横条 (成功): 小横条, 点击展开二级面板.
+        AnimatedVisibility(
+            visible = visible && announcement != null,
+            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
+            announcement?.let { item ->
+                AnnouncementBanner(
+                    title = item.title.ifBlank { "新公告" },
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    large = item.level == "critical" || item.level == "warn",
+                    onDismiss = { visible = false },
+                    onClick = {
+                        expanded = true
+                        visible = false
+                    },
+                )
+            }
+        }
+
+        // 公告横条 (失败): 红色提醒, 3 秒后自动消失.
+        AnimatedVisibility(
+            visible = visible && errorMessage != null,
+            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
+            AnnouncementBanner(
+                title = "无法获取公告，请检查网络",
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                large = false,
+                isError = true,
+                onDismiss = { visible = false },
+                onClick = { visible = false },
+            )
+        }
+
+        // 二级悬浮面板: 压暗原界面 + 居中卡片.
+        if (expanded) {
+            announcement?.let { item ->
+                AnnouncementDetail(
+                    announcement = item,
+                    onDismiss = { expanded = false },
+                )
+            }
+        }
+    }
+}
+
+/** 顶部小横条: 圆角胶囊, 一行标题 + 关闭按钮. */
+@Composable
+private fun AnnouncementBanner(
+    title: String,
+    containerColor: Color,
+    contentColor: Color,
+    large: Boolean,
+    isError: Boolean = false,
+    onDismiss: () -> Unit,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        color = containerColor,
+        contentColor = contentColor,
+        shape = RoundedCornerShape(if (large) 24.dp else 20.dp),
+        shadowElevation = 6.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = if (isError) Icons.Filled.Warning else Icons.Filled.Info,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (isError) FontWeight.Medium else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "关闭公告",
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+/** 二级悬浮公告: 半透明遮罩压暗原界面, 中间一张 40dp 圆角卡片. */
+@Composable
+private fun AnnouncementDetail(announcement: Announcement, onDismiss: () -> Unit) {
+    val uriHandler = LocalUriHandler.current
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.48f))
+            .clickable(onClick = onDismiss),
+        contentAlignment = Alignment.Center,
+    ) {
+        Card(
+            // 卡片自己消费点击, 避免点到卡片也关闭.
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp)
+                // 卡片自己消费点击 (空手势), 避免点卡片也把面板关掉.
+                .pointerInput(Unit) { detectTapGestures(onTap = {}) },
+            shape = MaterialTheme.shapes.extraLarge,
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            ),
+        ) {
+            Column(modifier = Modifier.padding(24.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "公告",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "关闭",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = announcement.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (announcement.body.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = announcement.body,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState()),
+                    )
+                }
+                if (!announcement.url.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                        TextButton(onClick = {
+                            runCatching { uriHandler.openUri(announcement.url) }
+                        }) {
+                            Text("查看详情")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

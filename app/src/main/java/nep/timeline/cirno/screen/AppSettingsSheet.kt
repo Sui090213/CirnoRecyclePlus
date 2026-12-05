@@ -173,6 +173,14 @@ fun AppSettingsContent(
         }
     }
 
+    // 系统应用: 面板里多给一个「允许冻结此系统应用」的放行开关 (默认关闭).
+    val isSystemPackage = remember(packageName) {
+        runCatching {
+            val info = context.packageManager.getApplicationInfo(packageName, 0)
+            (info.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+        }.getOrDefault(false)
+    }
+
     val uiRunning = runtime != null
 
     /** 保存修改: 先更新界面快照, 修改动作交给写队列线程执行 (避免和序列化并发). */
@@ -249,7 +257,7 @@ fun AppSettingsContent(
         // ------------------------------------------------------------------
         // 标题 / 状态
         // ------------------------------------------------------------------
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
                     text = appName,
@@ -291,7 +299,7 @@ fun AppSettingsContent(
         }
 
         loadError?.let {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
                 Text(
                     text = it,
                     modifier = Modifier.padding(16.dp),
@@ -302,7 +310,7 @@ fun AppSettingsContent(
         }
 
         if (writesLocked) {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
                         text = "配置文件解析失败，写入已锁定",
@@ -318,7 +326,7 @@ fun AppSettingsContent(
         }
 
         if (loaded && !configReady && !writesLocked) {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
                 Text(
                     text = "配置文件还没有生成（模块可能还没在 system_server 里运行）。现在修改会创建一份新配置。",
                     modifier = Modifier.padding(16.dp),
@@ -329,7 +337,7 @@ fun AppSettingsContent(
         }
 
         if (!loaded) {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -396,6 +404,18 @@ fun AppSettingsContent(
                 onCheckedChange = { value -> setAutoFreeze(value) },
                 enabled = !googleProtected
             )
+            if (isSystemPackage) {
+                // 系统应用默认不冻结 (isProtected 里按 freezeSystemApp 判断); 这里给用户显式放行入口.
+                AppSwitchRow(
+                    title = "允许冻结此系统应用（高危）",
+                    subtitle = "系统应用默认不冻结。打开后它才会参与自动冻结；" +
+                        "SystemUI / 设置 / 内容提供者等关键组件仍然无法冻结。",
+                    checked = current.freezeSystemApp,
+                    onCheckedChange = { value ->
+                        update { if (value) it.copy(freezeSystemApp = true, enabled = true) else it.copy(freezeSystemApp = false) }
+                    },
+                )
+            }
         }
 
         // 其余豁免类开关收进可折叠的「冻结选项」: 默认收起, 标题右侧显示「已启用 N 项」,
@@ -826,7 +846,7 @@ private fun AppProcessRow(
 
 @Composable
 private fun AppSectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
                 text = title,
@@ -853,7 +873,7 @@ private fun AppCollapsibleSectionCard(
     onToggle: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
                 modifier = Modifier

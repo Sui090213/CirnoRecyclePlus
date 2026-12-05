@@ -105,6 +105,15 @@ public class AppOptions {
      */
     public boolean allowFreezeGoogle = false;
 
+    /**
+     * 是否允许冻结这个**系统应用** (高危).
+     *
+     * <p>默认 false: 系统应用即使在列表里可见, 也默认不参与自动冻结. 用户必须在应用面板里
+     * 显式打开这个开关才会放行; SystemUI / 设置 / providers 等关键包由
+     * {@link nep.timeline.cirno.utils.SystemAppGuard} 硬保护, 打开也不生效.
+     */
+    public boolean freezeSystemApp = false;
+
     /** 自动冻结时冻结哪些进程: 全部 / 只冻结选中 / 排除选中. */
     public int processMode = PROCESS_MODE_ALL;
 

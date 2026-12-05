@@ -26,13 +26,14 @@ object AppPrefs {
     private const val KEY_LAST_UPDATE_CHECK = "last_update_check"
     private const val KEY_BACKGROUND_FIRST = "sort_background_first"
     private const val KEY_SHOW_INACTIVE_PROCESSES = "show_inactive_processes"
-    private const val KEY_FLOATING_BOTTOM_BAR = "floating_bottom_bar"
+    private const val KEY_SHOW_SYSTEM_APPS = "show_system_apps"
     private const val KEY_BG_ENABLED = "background_enabled"
     private const val KEY_BG_ALPHA = "background_alpha"
     private const val KEY_BG_DIM = "background_dim"
     private const val KEY_BG_PRESET = "background_preset"
     private const val KEY_BG_IMAGE = "background_image"
     private const val KEY_BG_HASH = "background_image_sha256"
+    private const val KEY_LAST_ANNOUNCEMENT = "last_announcement_id"
 
     /** 默认主题色: 雪蓝 (和图标里的冰蓝色接近). */
     const val DEFAULT_SEED = 0xFF4A90D9.toInt()
@@ -63,8 +64,13 @@ object AppPrefs {
     var showInactiveProcesses by mutableStateOf(true)
         private set
 
-    /** 底栏使用悬浮胶囊样式 (true) 还是原来的全宽贴底样式 (false). */
-    var floatingBottomBar by mutableStateOf(true)
+    /**
+     * 软件列表是否显示系统应用 (高危).
+     *
+     * <p>默认关闭. 打开后系统应用会出现在列表里, 但**默认不参与冻结** —— 必须在应用面板里
+     * 单独打开「允许冻结此系统应用」才会生效; SystemUI / Settings / providers 等关键包永远硬保护.
+     */
+    var showSystemApps by mutableStateOf(false)
         private set
 
     /** 是否显示自定义背景 (图片 / 内置渐变). */
@@ -110,13 +116,23 @@ object AppPrefs {
         autoCheckUpdate = p.getBoolean(KEY_AUTO_UPDATE, true)
         sortBackgroundFirst = p.getBoolean(KEY_BACKGROUND_FIRST, true)
         showInactiveProcesses = p.getBoolean(KEY_SHOW_INACTIVE_PROCESSES, true)
-        floatingBottomBar = p.getBoolean(KEY_FLOATING_BOTTOM_BAR, true)
+        showSystemApps = p.getBoolean(KEY_SHOW_SYSTEM_APPS, false)
         backgroundEnabled = p.getBoolean(KEY_BG_ENABLED, false)
         backgroundAlpha = p.getFloat(KEY_BG_ALPHA, 0.55f).coerceIn(0.05f, 1f)
         backgroundDim = p.getFloat(KEY_BG_DIM, 0.20f).coerceIn(0f, 0.8f)
         backgroundPreset = p.getInt(KEY_BG_PRESET, 0).coerceIn(0, 4)
         backgroundImagePath = p.getString(KEY_BG_IMAGE, null)
         backgroundImageHash = p.getString(KEY_BG_HASH, null)
+    }
+
+    /** 上一次已经展示过的公告 id; 只有 id 变化才算「有新公告」. */
+    fun lastAnnouncementId(): String? = prefs?.getString(KEY_LAST_ANNOUNCEMENT, null)
+
+    /** 记下这条公告已经展示过, 之后同样的 id 不再重复弹. */
+    fun markAnnouncementSeen(id: String) {
+        if (id.isEmpty())
+            return
+        edit { it.putString(KEY_LAST_ANNOUNCEMENT, id) }
     }
 
     fun updateThemeMode(value: ThemeMode) {
@@ -161,12 +177,11 @@ object AppPrefs {
         edit { it.putBoolean(KEY_SHOW_INACTIVE_PROCESSES, enabled) }
     }
 
-    /** 切换底栏样式 (悬浮胶囊 / 经典贴底); 首页会立即重组. */
-    fun updateFloatingBottomBar(enabled: Boolean) {
-        if (floatingBottomBar == enabled)
+    fun updateShowSystemApps(enabled: Boolean) {
+        if (showSystemApps == enabled)
             return
-        floatingBottomBar = enabled
-        edit { it.putBoolean(KEY_FLOATING_BOTTOM_BAR, enabled) }
+        showSystemApps = enabled
+        edit { it.putBoolean(KEY_SHOW_SYSTEM_APPS, enabled) }
     }
 
     fun updateBackgroundEnabled(enabled: Boolean) {

@@ -10,6 +10,13 @@
 - `update.json` 仍按正式版发布流程维护；beta 版本不推送（保持指向最近的稳定版）。
 - 版本号同步位置：`app/build.gradle.kts` 的 `versionCode` / `versionName`、`app/src/main/AndroidManifest.xml` 的 `com.flyingr.version`、`app/src/main/res/values/strings.xml` 的 `app_version`，以及主模块 `module/module.prop`。
 - 发布由 tag `v*` 触发 `.github/workflows/release.yml`；Release 资产由 CI 生成，校验以 `CHECKSUMS.txt` 为准。
+- **远程公告走仓库根目录的 `announcement.json`（自动维护，不需要用户手动上传）**：
+  - App 侧按 `raw.githubusercontent.com/.../main/announcement.json` → jsDelivr 镜像的顺序拉取，5 秒超时；
+  - 404 视为「暂时没有公告」，只有真正连不上才显示红色提醒条；
+  - 每次发版时把当期的 `announcement.json`（`id` 用发布日期或版本号，改 `id` 才算新公告）一并提交到仓库根目录，
+    用户要求"以后公告文件也自动上传"，所以这一步默认执行，不用再问。
+- 发布统一由 Lead 通过 GitHub Git Data API 完成：blobs → tree → commit → 更新 `main` → 建 tag；
+  本机没有 `.git`，不要尝试 `git` 命令。
 
 ## 构建环境（Windows）
 

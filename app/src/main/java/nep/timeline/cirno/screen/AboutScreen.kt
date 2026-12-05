@@ -51,6 +51,15 @@ fun AboutScreen(
     rootOk: Boolean,
     configOk: Boolean,
     modifier: Modifier = Modifier,
+    /**
+     * 是否作为「设置页里的一个区块」嵌入.
+     *
+     * <p>嵌入时**不能**再带自己的 `fillMaxSize()` + `verticalScroll()`: 外层设置页已经是一个
+     * 竖向滚动容器, 再套一层同方向滚动会在测量时拿到无限高度约束, 直接抛
+     * `IllegalStateException: Vertically scrollable component was measured with an infinity
+     * maximum height constraints` —— 表现就是「一打开设置页就闪退」.
+     */
+    embedded: Boolean = false,
 ) {
     val context = LocalContext.current
 
@@ -60,14 +69,20 @@ fun AboutScreen(
         }
     }
 
-    Column(
-        modifier = modifier
+    val containerModifier = if (embedded) {
+        modifier.fillMaxWidth()
+    } else {
+        modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+    }
+
+    Column(
+        modifier = containerModifier
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -125,7 +140,7 @@ fun AboutScreen(
             }
         }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
                     text = "项目",
@@ -140,7 +155,7 @@ fun AboutScreen(
             }
         }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
                     text = "兼容性说明",
@@ -174,7 +189,7 @@ fun AboutScreen(
             }
         }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
                     text = "开源与致谢",

@@ -3,6 +3,33 @@
 本文件只记录 **Cirno Recycle+（二改版）** 相对上游 Cirno 的改动。上游自己的更新记录请见
 [Freezer-Team/Cirno](https://github.com/Freezer-Team/Cirno)。
 
+## v2.0.0 — 2026-12-05
+
+> 正式版，APK `versionCode=17`、`versionName=2.0.0`；主模块 `versionCode=20000`。
+
+### 新增
+
+- **远程公告**：启动时后台拉取 `https://blue-cherry-c4b1.flingr.workers.dev`（5 秒超时），
+  拿到新公告就在顶部显示一条小横条；点击在原界面上展开二级悬浮卡片并压暗背景。
+  拉取失败显示红色提醒横条，3 秒后自动消失；同一条公告（id 相同）只提示一次。不阻塞、不弹强制对话框。
+- **首页「框架检测」**：分三层显示 LSPosed 框架是否安装 / 模块是否启用 / system_server 是否已注入，
+  并提供「重新检测」入口；「装了但没生效」时给出重启提示。
+- **软件列表空状态**：读不到应用列表时不再无限转圈，而是给出原因（没授予 root / 包可见性限制）
+  和「重新检测权限并加载」按钮。
+
+### 变更
+
+- **小米 millet 卡片的展示规则**：先检测 ROM 里到底有没有 millet 组件，没有就整张卡不显示；
+  有组件时再判断 millet 是否**真实激活**（用户态 Greeze 服务 / persist 属性），
+  只加载了 permanent 内核模块不算激活，同样不显示。卡片文案改为说明「共存方案」：
+  不强行卸载内核模块，而是在 millet 的 Binder 转发 / 网络 / 信号上报路径上解冻。
+
+### 修复
+
+- **打开设置页闪退**：设置页本身是竖向滚动容器，而并入的「关于」区块也自带
+  `fillMaxSize() + verticalScroll()`，同方向嵌套滚动在测量时拿到无限高度约束，
+  直接抛 `IllegalStateException`。现在「关于」以 `embedded` 模式渲染，由设置页统一滚动。
+- 设置页嵌在主界面 Scaffold 内时重复计算导航栏 inset，导致列表末尾多出一大段空白。
 ## v1.7.1 — 2026-11-28
 
 > 正式版，APK `versionCode=16`、`versionName=1.7.1`；主模块 `versionCode=17001`。

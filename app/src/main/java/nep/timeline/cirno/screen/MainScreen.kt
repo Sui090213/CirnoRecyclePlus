@@ -1,13 +1,26 @@
 package nep.timeline.cirno.screen
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material3.Button
+import androidx.compose.ui.text.style.TextAlign
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.material3.ripple
+import androidx.compose.ui.draw.clip
+import nep.timeline.cirno.ui.CirnoMotion
+
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.text.format.Formatter
+import android.widget.Toast
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -17,19 +30,16 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -40,11 +50,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.List
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -52,6 +65,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
@@ -68,17 +82,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -86,9 +99,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.topjohnwu.superuser.Shell
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import nep.timeline.cirno.BuildConfig
 import nep.timeline.cirno.CommonConstants
-import nep.timeline.cirno.R
 import nep.timeline.cirno.client.AppIconCache
 import nep.timeline.cirno.client.AppPrefs
 import nep.timeline.cirno.client.RuntimeClient
@@ -98,15 +114,25 @@ import nep.timeline.cirno.configs.checkers.AppConfigs
 import nep.timeline.cirno.runtime.AppRuntimeState
 import nep.timeline.cirno.runtime.RuntimeState
 import nep.timeline.cirno.utils.PKGUtils
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
-/** 底栏三个页面. */
-private enum class MainTab(val label: String, val icon: ImageVector) {
-    APPS("软件列表", Icons.AutoMirrored.Filled.List),
-    SETTINGS("设置", Icons.Default.Settings),
-    ABOUT("关于", Icons.Default.Info),
+/**
+ * 底栏三个页面.
+ *
+ * <p>选中时用 filled 图标, 未选中时用同名 outlined 图标. 项目只依赖 material-icons-core,
+ * 图标集有限, 所以这里只用 Home / List / Settings 三个基础图标 (没有 Pets 之类的图标).
+ */
+@Suppress("DEPRECATION")
+private enum class MainTab(
+    val label: String,
+    val icon: ImageVector,
+    val outlinedIcon: ImageVector,
+) {
+    HOME("首页", Icons.Filled.Home, Icons.Outlined.Home),
+
+    // material-icons-core 1.7.x 里 List 的 filled 版标记为 deprecated (推荐 AutoMirrored),
+    // 但需求明确要求用 Icons.Filled.List; 只有 warning, 不影响编译.
+    APPS("软件列表", Icons.Filled.List, Icons.Outlined.List),
+    SETTINGS("设置", Icons.Filled.Settings, Icons.Outlined.Settings),
 }
 
 /** 应用详情页的入参；详情页不再是独立 Activity，返回动画由 AnimatedContent 统一处理. */
@@ -125,6 +151,7 @@ fun MainScreen() {
     val context = LocalContext.current
     val packageManager = context.packageManager
     val tabsStateHolder = rememberSaveableStateHolder()
+    val scope = rememberCoroutineScope()
 
     fun getInstalledApps(context: Context): List<ApplicationInfo> {
         val pm = context.packageManager
@@ -143,17 +170,28 @@ fun MainScreen() {
     var appLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     var searchQuery by remember { mutableStateOf("") }
-    var tab by remember { mutableStateOf(MainTab.APPS) }
+    // 默认落在「首页」.
+    var tab by remember { mutableStateOf(MainTab.HOME) }
     var detail by remember { mutableStateOf<AppDetailTarget?>(null) }
     var sheetApp by remember { mutableStateOf<ApplicationInfo?>(null) }
 
     var updateInfo by remember { mutableStateOf<UpdateChecker.UpdateInfo?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
     var runtime by remember { mutableStateOf<RuntimeState?>(null) }
     var backProgress by remember { mutableFloatStateOf(0f) }
+    // 应用列表是否正在读取: 用来区分「还在读」和「读完了但确实没有」, 后者要给重试入口.
+    var appsLoading by remember { mutableStateOf(true) }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    LaunchedEffect(Unit) {
+    /**
+     * 读取 root 权限 + 模块配置 + 应用列表 (首页状态、软件列表、设置页都依赖它).
+     *
+     * <p>抽成函数是因为「没有拿到应用列表」时用户可以点重试: 初次启动 root 授权慢 /
+     * 用户第一次拒绝了 su / 包可见性还没生效, 都需要能重新来一次, 而不是一直转圈.
+     */
+    suspend fun reloadPermissionsAndApps() {
+        appsLoading = true
         val hasRoot = withContext(Dispatchers.IO) {
             runCatching { Shell.getShell().isRoot }.getOrDefault(false)
         }
@@ -175,10 +213,13 @@ fun MainScreen() {
             }
             list to labels
         }
-        handler.post {
-            apps.value = loaded.first
-            appLabels = loaded.second
-        }
+        apps.value = loaded.first
+        appLabels = loaded.second
+        appsLoading = false
+    }
+
+    LaunchedEffect(Unit) {
+        reloadPermissionsAndApps()
     }
 
     LaunchedEffect(Unit) {
@@ -211,17 +252,46 @@ fun MainScreen() {
         }
     }
 
+    /** 手动检查更新: 有新版弹对话框, 已是最新 / 失败用 Toast 提示 (和内存设置页同一套逻辑). */
+    fun checkUpdateNow() {
+        if (checkingUpdate)
+            return
+        checkingUpdate = true
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) { UpdateChecker.check() }
+            }.getOrNull()
+            checkingUpdate = false
+            when (result) {
+                is UpdateChecker.Result.Available -> updateInfo = result.info
+                is UpdateChecker.Result.UpToDate -> Toast.makeText(
+                    context,
+                    "当前已是最新版本 (v${BuildConfig.VERSION_NAME})",
+                    Toast.LENGTH_SHORT
+                ).show()
+
+                is UpdateChecker.Result.Failed -> Toast.makeText(
+                    context,
+                    "检查更新失败: ${result.message}",
+                    Toast.LENGTH_SHORT
+                ).show()
+
+                null -> Toast.makeText(context, "检查更新失败", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     // 返回手势: 详情页会跟着手指进度往右移动 (Android 13+ 的预测性返回)，
-    // 松手取消就弹回，完成才真正切回上一页；设置 / 关于页返回软件列表.
-    PredictiveBackHandler(enabled = detail != null || tab != MainTab.APPS) { progress ->
+    // 松手取消就弹回，完成才真正切回上一页；设置 / 软件列表页返回首页.
+    PredictiveBackHandler(enabled = detail != null || tab != MainTab.HOME) { progress ->
         var completed = false
         try {
             progress.collect { backProgress = it.progress.coerceIn(0f, 1f) }
             completed = true
             when {
                 detail != null -> detail = null
-                tab != MainTab.APPS -> {
-                    tab = MainTab.APPS
+                tab != MainTab.HOME -> {
+                    tab = MainTab.HOME
                     backProgress = 0f
                 }
             }
@@ -264,6 +334,9 @@ fun MainScreen() {
                     runtime = runtime,
                     rootOk = rootOk.value,
                     configOk = configOk.value,
+                    updateInfo = updateInfo,
+                    checkingUpdate = checkingUpdate,
+                    onCheckUpdate = { checkUpdateNow() },
                     stateHolder = tabsStateHolder,
                     onOpenApp = { info ->
                         // 上一次返回手势留下的 backProgress 必须归零, 否则新详情页一进来就是偏移状态.
@@ -276,6 +349,8 @@ fun MainScreen() {
                         tab = MainTab.APPS
                     },
                     onLongPressApp = { sheetApp = it },
+                    appsLoading = appsLoading,
+                    onReloadApps = { scope.launch { reloadPermissionsAndApps() } },
                 )
             }
         } else {
@@ -311,7 +386,7 @@ fun MainScreen() {
     }
 }
 
-/** 三页主界面：顶部搜索 / 标题，底部模块状态 + 三个 Tab. */
+/** 三页主界面：顶部（软件列表 / 设置）标题或搜索框，底部三个 Tab. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MainTabs(
@@ -326,42 +401,45 @@ private fun MainTabs(
     runtime: RuntimeState?,
     rootOk: Boolean,
     configOk: Boolean,
+    updateInfo: UpdateChecker.UpdateInfo?,
+    checkingUpdate: Boolean,
+    onCheckUpdate: () -> Unit,
     stateHolder: SaveableStateHolder,
     onOpenApp: (ApplicationInfo) -> Unit,
     onLongPressApp: (ApplicationInfo) -> Unit,
+    appsLoading: Boolean,
+    onReloadApps: () -> Unit,
 ) {
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
             .imePadding(),
         containerColor = Color.Transparent,
+        // 顶栏 / 底栏各自处理系统栏 inset, 这里清零避免重复: 首页没有顶栏,
+        // 由 HomeScreen 自己加 statusBarsPadding; 底栏是 NavigationBar 自带导航栏 inset.
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            MainHeader(
-                tab = tab,
-                searchQuery = searchQuery,
-                onSearchQueryChange = onSearchQueryChange,
-            )
+            // 首页自带大标题, 设置页自带 TopAppBar, 只有软件列表页需要这里的搜索框.
+            if (tab == MainTab.APPS) {
+                MainHeader(
+                    tab = tab,
+                    searchQuery = searchQuery,
+                    onSearchQueryChange = onSearchQueryChange,
+                )
+            }
         },
         bottomBar = {
-            BottomDock(
+            MainBottomBar(
                 tab = tab,
                 onTabChange = onTabChange,
-                rootOk = rootOk,
-                configOk = configOk,
-                runtime = runtime,
             )
         },
     ) { padding ->
         AnimatedContent(
             targetState = tab,
+            // tab 之间只做淡入淡出 (230ms); 左右滑动留给详情页的返回 / 进入动画.
             transitionSpec = {
-                if (targetState.ordinal > initialState.ordinal) {
-                    (slideInHorizontally { it } + fadeIn()) togetherWith
-                        (slideOutHorizontally { -it / 3 } + fadeOut())
-                } else {
-                    (slideInHorizontally { -it } + fadeIn()) togetherWith
-                        (slideOutHorizontally { it / 3 } + fadeOut())
-                }
+                fadeIn(animationSpec = tween(230)) togetherWith fadeOut(animationSpec = tween(230))
             },
             modifier = Modifier
                 .fillMaxSize()
@@ -370,6 +448,16 @@ private fun MainTabs(
         ) { target ->
             stateHolder.SaveableStateProvider("tab-${target.name}") {
                 when (target) {
+                    MainTab.HOME -> HomeScreen(
+                        rootOk = rootOk,
+                        configOk = configOk,
+                        runtime = runtime,
+                        updateInfo = updateInfo,
+                        checkingUpdate = checkingUpdate,
+                        onOpenAppList = { onTabChange(MainTab.APPS) },
+                        onCheckUpdate = onCheckUpdate,
+                    )
+
                     MainTab.APPS -> AppsTab(
                         context = context,
                         packageManager = packageManager,
@@ -377,11 +465,14 @@ private fun MainTabs(
                         appLabels = appLabels,
                         searchQuery = searchQuery,
                         runtime = runtime,
+                        appsLoading = appsLoading,
+                        rootOk = rootOk,
+                        onReload = onReloadApps,
                         onOpenApp = onOpenApp,
                         onLongPressApp = onLongPressApp,
                     )
-                    MainTab.SETTINGS -> SettingsScreen()
-                    MainTab.ABOUT -> AboutScreen(
+
+                    MainTab.SETTINGS -> SettingsScreen(
                         runtime = runtime,
                         rootOk = rootOk,
                         configOk = configOk,
@@ -392,7 +483,48 @@ private fun MainTabs(
     }
 }
 
-/** 顶部：软件列表页是搜索框，设置 / 关于页是标题；切换时做淡入淡出. */
+/** 底部导航栏: 三个 Tab, 选中 filled 图标 + secondaryContainer 指示器, 未选中 outlined. */
+@Composable
+private fun MainBottomBar(
+    tab: MainTab,
+    onTabChange: (MainTab) -> Unit,
+) {
+    NavigationBar(
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 0.dp,
+        // 让底栏背景延伸到手势导航区域, 而不是在导航栏上方多出一条背景色.
+        windowInsets = NavigationBarDefaults.windowInsets,
+    ) {
+        MainTab.entries.forEach { item ->
+            val selected = tab == item
+            NavigationBarItem(
+                selected = selected,
+                onClick = { onTabChange(item) },
+                icon = {
+                    Icon(
+                        imageVector = if (selected) item.icon else item.outlinedIcon,
+                        contentDescription = item.label,
+                    )
+                },
+                label = {
+                    Text(
+                        text = item.label,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                    indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+            )
+        }
+    }
+}
+
+/** 顶部：软件列表页是搜索框，设置页是标题；切换时做淡入淡出. */
 @Composable
 private fun MainHeader(
     tab: MainTab,
@@ -414,6 +546,8 @@ private fun MainHeader(
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 when (target) {
+                    // 首页不显示顶栏, 这里只是保证 when 完整.
+                    MainTab.HOME -> Unit
                     MainTab.APPS -> {
                         OutlinedTextField(
                             value = searchQuery,
@@ -440,6 +574,7 @@ private fun MainHeader(
                             )
                         )
                     }
+
                     MainTab.SETTINGS -> {
                         Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
                             Text(
@@ -448,192 +583,12 @@ private fun MainHeader(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "外观 / 背景 / 通用 / 内存回收",
+                                text = "外观 / 背景 / 通用 / 内存回收 / 关于",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                    MainTab.ABOUT -> {
-                        Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) {
-                            Text(
-                                text = "关于",
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "版本 / 激活状态 / 项目链接 / 兼容性",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** 底栏：模块名称 + 激活状态 + 三个页面入口. 外观由 [AppPrefs.floatingBottomBar] 决定. */
-@Composable
-private fun BottomDock(
-    tab: MainTab,
-    onTabChange: (MainTab) -> Unit,
-    rootOk: Boolean,
-    configOk: Boolean,
-    runtime: RuntimeState?,
-) {
-    // 两种样式共用同一份 tab 状态 (都从 MainScreen 传下来), 切换样式不会丢页面 / 滚动位置.
-    if (AppPrefs.floatingBottomBar) {
-        FloatingDock(tab, onTabChange, rootOk, configOk, runtime)
-    } else {
-        ClassicBottomDock(tab, onTabChange, rootOk, configOk, runtime)
-    }
-}
-
-/** 底栏顶部那行「模块名 + 激活状态 + 版本号」, 经典 / 悬浮样式共用. */
-@Composable
-private fun DockStatusRow(
-    rootOk: Boolean,
-    configOk: Boolean,
-    runtime: RuntimeState?,
-    modifier: Modifier = Modifier,
-) {
-    val active = rootOk && configOk && runtime != null
-    val dotColor = when {
-        active -> Color(0xFF4CAF50)
-        rootOk -> Color(0xFFFFA000)
-        else -> Color.Gray
-    }
-    val statusText = when {
-        active -> "已激活"
-        rootOk && configOk -> "模块未响应"
-        rootOk -> "等待模块加载"
-        else -> "未激活（需要 root）"
-    }
-
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = stringResource(R.string.app_name),
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(Modifier.width(8.dp))
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .background(dotColor, CircleShape)
-        )
-        Spacer(Modifier.width(5.dp))
-        Text(
-            text = statusText,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = "v" + BuildConfig.VERSION_NAME,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-/** 三个页面入口; 经典 / 悬浮底栏共用同一份点击逻辑. */
-@Composable
-private fun RowScope.DockNavItems(tab: MainTab, onTabChange: (MainTab) -> Unit) {
-    MainTab.entries.forEach { item ->
-        NavigationBarItem(
-            selected = tab == item,
-            onClick = { onTabChange(item) },
-            icon = { Icon(item.icon, contentDescription = item.label) },
-            label = { Text(item.label) },
-            colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                selectedTextColor = MaterialTheme.colorScheme.primary,
-                indicatorColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
-            )
-        )
-    }
-}
-
-/** 经典贴底样式: 全宽 Surface + 状态行 + Material3 NavigationBar (保持原有外观). */
-@Composable
-private fun ClassicBottomDock(
-    tab: MainTab,
-    onTabChange: (MainTab) -> Unit,
-    rootOk: Boolean,
-    configOk: Boolean,
-    runtime: RuntimeState?,
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shadowElevation = 8.dp
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            DockStatusRow(
-                rootOk = rootOk,
-                configOk = configOk,
-                runtime = runtime,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 2.dp)
-            )
-            NavigationBar(
-                containerColor = Color.Transparent,
-                tonalElevation = 0.dp
-            ) {
-                DockNavItems(tab, onTabChange)
-            }
-        }
-    }
-}
-
-/**
- * 悬浮胶囊样式: 28dp 圆角 + 外边距 + 导航栏 inset 内边距, 半透明背景.
- *
- * <p>外面已经加了 [navigationBarsPadding], 所以 [NavigationBar] 的 windowInsets 必须清零,
- * 否则导航栏高度会被算两遍. 胶囊四周留出的透明区域让背景图 / 壁纸透出来, 形成悬浮效果.
- */
-@Composable
-private fun FloatingDock(
-    tab: MainTab,
-    onTabChange: (MainTab) -> Unit,
-    rootOk: Boolean,
-    configOk: Boolean,
-    runtime: RuntimeState?,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-            tonalElevation = 3.dp,
-            shadowElevation = 12.dp
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                DockStatusRow(
-                    rootOk = rootOk,
-                    configOk = configOk,
-                    runtime = runtime,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp)
-                )
-                NavigationBar(
-                    containerColor = Color.Transparent,
-                    tonalElevation = 0.dp,
-                    windowInsets = WindowInsets(0, 0, 0, 0)
-                ) {
-                    DockNavItems(tab, onTabChange)
                 }
             }
         }
@@ -649,12 +604,54 @@ private fun AppsTab(
     appLabels: Map<String, String>,
     searchQuery: String,
     runtime: RuntimeState?,
+    appsLoading: Boolean,
+    rootOk: Boolean,
+    onReload: () -> Unit,
     onOpenApp: (ApplicationInfo) -> Unit,
     onLongPressApp: (ApplicationInfo) -> Unit,
 ) {
     if (apps.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+        // 读完了还是空: 多半是 root 没授权 / 包可见性没生效, 给一个能重试的空状态,
+        // 而不是一直转圈让用户以为卡死.
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 32.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (appsLoading) {
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = "正在读取应用列表…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text(
+                    text = "没有读取到应用列表",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = if (rootOk)
+                        "可能是应用的「包可见性」限制，点下面的按钮重新读取。"
+                    else
+                        "需要先授予 root 权限（KernelSU / Magisk / APatch），授权后点下面的按钮重新检测。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+                Button(
+                    onClick = onReload,
+                    shape = MaterialTheme.shapes.extraLarge,
+                ) {
+                    Text("重新检测权限并加载")
+                }
+            }
         }
         return
     }
@@ -720,13 +717,7 @@ private fun AppsTab(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                // 悬浮底栏下方多留一点空白: Scaffold 已经为底栏预留了高度, 这里只是让最后一项不贴着胶囊.
-                contentPadding = PaddingValues(
-                    start = 8.dp,
-                    top = 6.dp,
-                    end = 8.dp,
-                    bottom = if (AppPrefs.floatingBottomBar) 12.dp else 6.dp
-                )
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
             ) {
                 items(
                     items = sortedApps,
@@ -777,73 +768,115 @@ private fun AppItem(
         !AppConfigs.getOptions(appInfo.packageName, userId).allowFreezeGoogle
 
     // 内存: system_server 约 15 秒采样一次并量化到 1 MB; 0 表示读不到, 不显示.
+    val isSystemApp = PKGUtils.isSystemApp(appInfo)
+
     val memoryBytes = appState?.memoryBytes ?: 0L
     val memoryLabel = remember(memoryBytes) {
         if (memoryBytes > 0) Formatter.formatShortFileSize(context, memoryBytes) else null
     }
 
-    Row(
+    // 按下时轻微缩小 + 涟漪: 列表项整块是一张 32dp 圆角的卡片.
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.975f else 1f,
+        animationSpec = CirnoMotion.spatial(),
+        label = "appItemScale",
+    )
+
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(8.dp)
-            .combinedClickable(
-                onClick = onOpen,
-                onLongClick = onLongPress,
-            )
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            },
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(48.dp)
-                .background(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                    shape = RoundedCornerShape(12.dp)
-                ),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(),
+                    onClick = onOpen,
+                    onLongClick = onLongPress,
+                )
+                .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
-            val icon = appIcon
-            if (icon != null) {
-                Image(
-                    bitmap = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(48.dp)
-                )
-            }
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = (if (white) "(白名单) " else "") +
-                        (if (googleProtected) "(Google 保护) " else "") + appName,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = when {
-                        white -> Color(0xFF4CAF50)
-                        googleProtected -> Color(0xFFFFA000)
-                        else -> Color.Unspecified
-                    },
-                    modifier = Modifier.weight(1f, fill = false),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                // 名字后追加内存占用; 长名字会先省略号截断, 内存数字始终可见.
-                memoryLabel?.let { label ->
-                    Text(
-                        text = "· " + label,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 6.dp),
-                        maxLines = 1
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center
+            ) {
+                val icon = appIcon
+                if (icon != null) {
+                    Image(
+                        bitmap = icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(48.dp)
                     )
                 }
             }
-            Text(
-                text = (if (userId == 0) "" else "$userId#") + appInfo.packageName,
-                style = MaterialTheme.typography.bodySmall
-            )
-            AppStatusBadge(
-                appState = appState,
-                runtimeAvailable = runtimeAvailable,
-            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = (if (white) "(白名单) " else "") +
+                            (if (googleProtected) "(Google 保护) " else "") + appName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = when {
+                            white -> MaterialTheme.colorScheme.primary
+                            googleProtected -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurface
+                        },
+                        modifier = Modifier.weight(1f, fill = false),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    // 名字后追加内存占用; 长名字会先省略号截断, 内存数字始终可见.
+                    memoryLabel?.let { label ->
+                        Text(
+                            text = "· " + label,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 6.dp),
+                            maxLines = 1
+                        )
+                    }
+                    if (isSystemApp) {
+                        // 系统应用标记: 提醒这是系统包, 冻结需要在面板里单独放行.
+                        Text(
+                            text = "系统",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
+                                    RoundedCornerShape(6.dp),
+                                )
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = (if (userId == 0) "" else "$userId#") + appInfo.packageName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                AppStatusBadge(
+                    appState = appState,
+                    runtimeAvailable = runtimeAvailable,
+                )
+            }
         }
     }
 }
@@ -854,14 +887,16 @@ private fun AppStatusBadge(appState: AppRuntimeState?, runtimeAvailable: Boolean
     if (!runtimeAvailable)
         return
 
+    val scheme = MaterialTheme.colorScheme
     val (text, color) = when {
-        appState == null -> "未运行" to Color.Gray
+        appState == null -> "未运行" to scheme.onSurfaceVariant
         appState.frozenProcesses > 0 && appState.frozenProcesses >= appState.liveProcesses ->
-            "❄ 已冻结" to Color(0xFF4CAF50)
-        appState.frozenProcesses > 0 -> "部分冻结" to Color(0xFFFFA000)
-        appState.visible -> "前台运行" to Color(0xFF2196F3)
-        appState.audio -> "后台播放" to Color(0xFF9C27B0)
-        else -> "后台运行 · ${appState.liveProcesses} 进程" to Color(0xFF757575)
+            "❄ 已冻结" to scheme.primary
+
+        appState.frozenProcesses > 0 -> "部分冻结" to scheme.tertiary
+        appState.visible -> "前台运行" to scheme.primary
+        appState.audio -> "后台播放" to scheme.tertiary
+        else -> "后台运行 · ${appState.liveProcesses} 进程" to scheme.onSurfaceVariant
     }
 
     Row(

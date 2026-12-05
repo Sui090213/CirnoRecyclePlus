@@ -24,6 +24,7 @@ data class AppOptionsValue(
     val allowReclaim: Boolean = true,
     val wakeOnPush: Boolean = true,
     val allowFreezeGoogle: Boolean = false,
+    val freezeSystemApp: Boolean = false,
     val processMode: Int = AppOptions.PROCESS_MODE_ALL,
     val selected: Set<String> = emptySet(),
 )
@@ -71,6 +72,7 @@ object AppOptionsStore {
                 allowReclaim = options.allowReclaim,
                 wakeOnPush = options.wakeOnPush,
                 allowFreezeGoogle = options.allowFreezeGoogle,
+                freezeSystemApp = options.freezeSystemApp,
                 processMode = options.processMode,
                 selected = options.selected().toSet(),
             )
