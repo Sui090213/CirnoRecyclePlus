@@ -71,6 +71,21 @@ object AnnouncementChecker {
         return level != null && level.trim().lowercase() in URGENT_LEVELS
     }
 
+    /**
+     * 公告去重键: `id + level + 内容指纹`.
+     *
+     * <p>只按 id 去重时, 服务端改了标题 / 正文 / level 但忘了改 id, 客户端会当成「同一条」
+     * 而永远不再提示 (自测公告时经常踩到). 现在内容变了就算新公告; 内容没变的话,
+     * 每次启动仍然是同一条, 不会重复弹.
+     */
+    fun seenKey(announcement: Announcement): String {
+        val fingerprint = (
+            announcement.title + "\u0000" + announcement.body + "\u0000" +
+                (announcement.url ?: "")
+            ).hashCode()
+        return announcement.id + "@" + announcement.level + "@" + fingerprint
+    }
+
     sealed class Result {
         /** 拿到了公告. */
         data class Available(val announcement: Announcement) : Result()

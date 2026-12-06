@@ -34,6 +34,7 @@ object AppPrefs {
     private const val KEY_BG_IMAGE = "background_image"
     private const val KEY_BG_HASH = "background_image_sha256"
     private const val KEY_LAST_ANNOUNCEMENT = "last_announcement_id"
+    private const val KEY_LAST_ANNOUNCEMENT_CHECK = "last_announcement_check"
 
     /** 默认主题色: 雪蓝 (和图标里的冰蓝色接近). */
     const val DEFAULT_SEED = 0xFF4A90D9.toInt()
@@ -125,14 +126,22 @@ object AppPrefs {
         backgroundImageHash = p.getString(KEY_BG_HASH, null)
     }
 
-    /** 上一次已经展示过的公告 id; 只有 id 变化才算「有新公告」. */
+    /** 上一次已经展示过的公告去重键 (id + level + 内容指纹); 变了才算「有新公告」. */
     fun lastAnnouncementId(): String? = prefs?.getString(KEY_LAST_ANNOUNCEMENT, null)
 
-    /** 记下这条公告已经展示过, 之后同样的 id 不再重复弹. */
+    /** 记下这条公告已经展示过, 之后同样的内容不再重复弹. */
     fun markAnnouncementSeen(id: String) {
         if (id.isEmpty())
             return
         edit { it.putString(KEY_LAST_ANNOUNCEMENT, id) }
+    }
+
+    /** 上次拉取公告的时间 (epoch 毫秒), 用来限制「回到前台就拉」的频率. */
+    fun lastAnnouncementCheckAt(): Long = prefs?.getLong(KEY_LAST_ANNOUNCEMENT_CHECK, 0L) ?: 0L
+
+    /** 记录一次公告拉取 (不管成功、失败还是没公告). */
+    fun markAnnouncementChecked(at: Long = System.currentTimeMillis()) {
+        edit { it.putLong(KEY_LAST_ANNOUNCEMENT_CHECK, at) }
     }
 
     fun updateThemeMode(value: ThemeMode) {

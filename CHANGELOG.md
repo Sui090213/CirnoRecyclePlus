@@ -3,6 +3,23 @@
 本文件只记录 **Cirno Recycle+（二改版）** 相对上游 Cirno 的改动。上游自己的更新记录请见
 [Freezer-Team/Cirno](https://github.com/Freezer-Team/Cirno)。
 
+## v2.0.2 — 2026-12-06
+
+> 正式版，APK `versionCode=19`、`versionName=2.0.2`；主模块 `versionCode=20200`。
+
+### 修复
+
+- **普通（info）公告不显示**：去重只认 `id`，服务端改了标题 / 正文 / level 但没改 `id` 时会被当成
+  「已经看过」而永远不再弹；而且公告只在进程启动时拉一次，进程还活着时改远端文件也不会重新拉。
+  现在去重键是 `id + level + 内容指纹`（内容变了就算新公告），并且回到前台、距上次拉取超过 5 分钟时
+  会重新检查一次 —— 改完远端公告切后台再回来就能看到，不用杀进程。
+- **系统软件「允许冻结此系统应用」开关自动关闭**：`AppOptionsValue.applyTo()` 漏写 `freezeSystemApp`，
+  开关只在界面上变绿、值根本没落盘，重新打开面板又变回关闭；同时冻结侧也从来没读过这个开关
+  （`AppRecord.isProtected()` 对系统应用无条件返回 true）。现在开关值会写入配置，并新增
+  `AppConfigs.isSystemFreezeAllowed()` 作为冻结放行判断；硬保护名单
+  （SystemUI / 设置 / 电话 / providers / 桌面等）依旧永远不放行。
+- 新增 `AnnouncementLogicTest`：覆盖紧急等级判定与「内容变化才算新公告」的去重键。
+
 ## v2.0.1 — 2026-12-05
 
 > 正式版，APK `versionCode=18`、`versionName=2.0.1`；主模块 `versionCode=20100`。

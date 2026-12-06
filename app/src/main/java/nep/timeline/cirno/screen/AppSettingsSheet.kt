@@ -94,6 +94,7 @@ private fun AppOptionsValue.applyTo(options: AppOptions) {
     options.allowReclaim = allowReclaim
     options.wakeOnPush = wakeOnPush
     options.allowFreezeGoogle = allowFreezeGoogle
+    options.freezeSystemApp = freezeSystemApp
     options.processMode = processMode
     options.selectedProcesses = LinkedHashSet(selected)
 }

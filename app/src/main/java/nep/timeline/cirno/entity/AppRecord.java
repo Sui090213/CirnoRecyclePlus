@@ -67,9 +67,11 @@ public class AppRecord {
     }
 
     /**
-     * 系统应用 / 输入法 / 内置保护应用: 任何情况下都不冻结, 也不允许手动冻结.
+     * 受保护 (不允许冻结) 的应用.
      *
-     * <p>这些应用一旦被冻住, 整机 UI / 输入法 / 框架服务会直接不可用, 没有安全的唤醒路径.
+     * <p>输入法 / 自动填充 / 通行密钥会话 / Google 服务 / 文件选择器 / 网络代理 这些
+     * 一旦冻住就会让整机或调用方不可用, 一律保护; 系统应用默认保护, 但用户可以在应用面板里
+     * 显式打开「允许冻结此系统应用」放行 (硬保护名单里的关键组件永远不放行).
      */
     public boolean isProtected() {
         if (packageName == null)
@@ -99,7 +101,13 @@ public class AppRecord {
         if (NetworkProxyGuard.isNetworkProxy(packageName))
             return true;
 
-        return PKGUtils.isSystemApp(applicationInfo) || CommonConstants.isWhitelistApps(packageName);
+        // 系统应用 (含只装在 /product 的 OEM 预装包) 默认受保护; 用户在应用面板里
+        // 显式打开「允许冻结此系统应用」后才放行. 硬保护名单 (SystemUI / 设置 / providers…)
+        // 即使打开也不放行, 判断在 AppConfigs.isSystemFreezeAllowed 里.
+        if (PKGUtils.isSystemApp(applicationInfo))
+            return !AppConfigs.isSystemFreezeAllowed(packageName, userId);
+
+        return CommonConstants.isWhitelistApps(packageName);
     }
 
     /**

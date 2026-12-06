@@ -48,10 +48,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -59,17 +63,22 @@ import nep.timeline.cirno.client.Announcement
 import nep.timeline.cirno.client.AnnouncementChecker
 import nep.timeline.cirno.client.AppPrefs
 
+/** 回到前台后最多 5 分钟检查一次公告: 改完远端文件切后台再回来就能看到, 又不会频繁打网络. */
+private const val ANNOUNCEMENT_CHECK_INTERVAL_MS = 5 * 60 * 1000L
+
 /**
  * 远程公告宿主: 包住整个 App 内容, 在顶部叠加一条公告横条.
  *
  * <p>行为约定:
  * <ul>
- *     <li>启动后在后台拉一次公告, **5 秒超时**, 不阻塞、不打断用户操作;</li>
- *     <li>拿到且是新公告 → 顶部小横条, 点击在原界面上展开二级悬浮卡片, 同时压暗背景;</li>
+ *     <li>启动 / 回到前台时在后台拉一次公告 (5 分钟内不重复请求), **5 秒超时**,
+ *         不阻塞、不打断用户操作;</li>
+ *     <li>拿到且是「新」公告 (id 或内容变了) → 顶部小横条, 点击在原界面上展开二级悬浮卡片,
+ *         同时压暗背景;</li>
  *     <li>level 为 critical / urgent / emergency / alert / high 的**紧急公告** → 全屏通知
  *         (压暗整屏 + 居中大卡片, 点「我知道了」或返回键才消失, 确认前不写入「已读」);</li>
  *     <li>拉取失败 → 红色提醒横条, 3 秒后自动消失 (用户点了也可以手动关);</li>
- *     <li>已经看过同一条 (id 相同) 不再重复弹.</li>
+ *     <li>已经看过同一条 (id + 内容都相同) 不再重复弹.</li>
  * </ul>
  */
 @Composable
@@ -81,13 +90,14 @@ fun AnnouncementHost(content: @Composable () -> Unit) {
     // 紧急公告: 全屏通知, 点「我知道了」才消失; 关掉之前不写入「已读」, 下次启动还会再提醒.
     var urgent by remember { mutableStateOf(false) }
 
-    // 只在进入 App 时拉一次; 失败走红色提醒, 不重试 (避免用户看着界面时反复闪现).
-    LaunchedEffect(Unit) {
+    suspend fun checkAnnouncement() {
         val result = withContext(Dispatchers.IO) { AnnouncementChecker.fetch() }
         when (result) {
             is AnnouncementChecker.Result.Available -> {
                 val item = result.announcement
-                if (AppPrefs.lastAnnouncementId() != item.id) {
+                // 去重键 = id + 内容指纹: 只改标题/正文/level 也算新公告, 内容没变就不会重复弹.
+                val seenKey = AnnouncementChecker.seenKey(item)
+                if (AppPrefs.lastAnnouncementId() != seenKey) {
                     announcement = item
                     errorMessage = null
                     if (AnnouncementChecker.isUrgent(item.level)) {
@@ -97,7 +107,7 @@ fun AnnouncementHost(content: @Composable () -> Unit) {
                     } else {
                         visible = true
                         urgent = false
-                        AppPrefs.markAnnouncementSeen(item.id)
+                        AppPrefs.markAnnouncementSeen(seenKey)
                     }
                 }
             }
@@ -108,6 +118,23 @@ fun AnnouncementHost(content: @Composable () -> Unit) {
             }
 
             AnnouncementChecker.Result.Empty -> Unit
+        }
+    }
+
+    // 每次回到前台检查一次 (5 分钟内不重复请求): 改远端公告后不用杀进程, 切后台再回来就能看到.
+    val context = LocalContext.current
+    LaunchedEffect(context) {
+        val lifecycleOwner = context as? LifecycleOwner ?: run {
+            // 拿不到 Lifecycle (理论上不会) 时退回「进 App 拉一次」.
+            if (System.currentTimeMillis() - AppPrefs.lastAnnouncementCheckAt() >= ANNOUNCEMENT_CHECK_INTERVAL_MS)
+                checkAnnouncement()
+            return@LaunchedEffect
+        }
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (System.currentTimeMillis() - AppPrefs.lastAnnouncementCheckAt() >= ANNOUNCEMENT_CHECK_INTERVAL_MS) {
+                AppPrefs.markAnnouncementChecked()
+                checkAnnouncement()
+            }
         }
     }
 
@@ -179,7 +206,7 @@ fun AnnouncementHost(content: @Composable () -> Unit) {
                     announcement = item,
                     onDismiss = {
                         // 这时候才写入「已读」: 用户没确认过的话, 下次启动继续提醒.
-                        AppPrefs.markAnnouncementSeen(item.id)
+                        AppPrefs.markAnnouncementSeen(AnnouncementChecker.seenKey(item))
                         urgent = false
                     },
                 )
