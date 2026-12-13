@@ -420,7 +420,9 @@ public class MemoryService {
 
         AppRecord foreground = null;
         for (AppRecord appRecord : AppService.getAll()) {
-            if (appRecord == null || appRecord.isSystem())
+            // 回收侧用 isProtectedForReclaim(): 手写的「强制忽略保护规则」只放开冻结,
+            // 不应该让系统应用 / 白名单应用的内存也被回收.
+            if (appRecord == null || appRecord.isProtectedForReclaim() || appRecord.isWhiteListed())
                 continue;
             if (appRecord.getAppState() == null || !appRecord.getAppState().isVisible())
                 continue;
@@ -499,7 +501,8 @@ public class MemoryService {
      * 与 Cirno 的冻结判定保持一致: 活跃应用不回收.
      */
     private static boolean isReclaimable(AppRecord appRecord, MemorySettings settings) {
-        if (appRecord == null || appRecord.isSystem())
+        // 回收侧用 isProtectedForReclaim(): 「强制忽略保护规则」只影响冻结, 不影响回收保护.
+        if (appRecord == null || appRecord.isProtectedForReclaim() || appRecord.isWhiteListed())
             return false;
 
         // 专门承担系统推送的包整体跳过, 避免回收 / compact 把消息通道压掉.

@@ -3,6 +3,46 @@
 本文件只记录 **Cirno Recycle+（二改版）** 相对上游 Cirno 的改动。上游自己的更新记录请见
 [Freezer-Team/Cirno](https://github.com/Freezer-Team/Cirno)。
 
+## v2.1-beta — 2026-12-13
+
+> **测试版（pre-release）**，APK `versionCode=20`、`versionName=2.1-beta`；主模块 `versionCode=21000`。
+> 按约定 beta 不推送 `update.json`（保持指向最近的稳定版 v2.0.2）。
+
+### 新增
+
+- **内置保护规则装完之后也能改**：`ApplicationSettings.json` 新增两个字段，也可以在应用面板里开关 ——
+  - `extraFreezeAllowedApps`：**map 布尔**，手写 `"包名": true` 表示「忽略所有不许冻结的规则」，
+    命中后直接跳过内置白名单、系统应用默认保护、Google / 代理 / 文件选择器 / 输入法 / 自动填充，
+    以及**硬保护名单**（SystemUI / 设置 / 电话 / providers / 桌面）。只影响冻结，
+    不影响内存回收；唯一的例外是 `android`（system_server 自身）永远不放行。
+    兼容更早预览版的数组写法（数组每一项按 true 处理），序列化统一为 map；
+  - `extraProtectedApps`：「强制保护」，任何应用永不冻结 / 不回收 / 不清子进程。
+- 应用面板新增「强制忽略保护规则（允许冻结）」（打开前有二次确认，说明硬保护也会放开）与
+  「强制保护此应用」两个开关；设置页新增「内置保护规则」卡片，显示数量并支持一键清除。
+- 单测 `configs/BuiltinRulesTest` 覆盖：map 格式与数组兼容、精确项优先、硬保护放开、
+  `android` 永不放行、强制保护。
+
+### 修复
+
+- **长时间卡屏 / 整机假死（watchdog 68 秒，只能强制重启）**：三条路径都在系统关键锁里做了
+  会阻塞的事，形成 AMS 锁 / WMS 锁 / Freezer 全局锁的交叉等待：
+  - `FilePickerGuard.isFilePicker()` 之前在 `synchronized` 里同步调用
+    `PackageManager.resolveActivity`，而它会在 `AppRecord.isProtected()` 和
+    `FreezerService` 全局锁内被调用 → 改成后台线程预计算默认处理者，
+    读侧纯内存、无锁、无 binder（`FilePickerGuard.start()`）；
+  - `ActivityResumeThawHook`（hook `ActivityRecord.setState`，跑在
+    `WindowManagerGlobalLock` 里）之前同步抢 Freezer 全局锁 + 写 cgroup + 记账 →
+    改成 `FreezerService.temporaryUnfreezeFast()`：只写 `cgroup.freeze=0`，
+    记账 / 上报 / 重排冻结全部投递到 Freezer 线程；
+  - `ProcessRemoveHook`（`ProcessList.removeProcessNameLocked`，跑在 AMS 锁里）之前同步调
+    `FreezerService.updateReportedState()` → 改成投递到 `FreezerHandler` 线程。
+- **回收侧与放行解耦**：新增 `AppRecord.isProtectedForReclaim()`，`MemoryService` /
+  `ProcessReaper` 改用它，保证「强制忽略保护规则」只放开冻结、不会顺手回收系统应用内存。
+- **内置白名单对系统应用重新生效**：判定改成「系统应用闸 + 内置白名单闸」两道独立判断。
+- **各 OEM 桌面加入硬保护名单**：`com.miui.home`、`com.mi.android.globallauncher`、
+  `com.oppo.launcher`、`com.coloros.launcher`、`com.bbk.launcher2`、
+  `com.huawei.android.launcher`。
+
 ## v2.0.2 — 2026-12-06
 
 > 正式版，APK `versionCode=19`、`versionName=2.0.2`；主模块 `versionCode=20200`。

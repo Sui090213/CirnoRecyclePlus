@@ -69,12 +69,37 @@ public class AppRecord {
     /**
      * 受保护 (不允许冻结) 的应用.
      *
-     * <p>输入法 / 自动填充 / 通行密钥会话 / Google 服务 / 文件选择器 / 网络代理 这些
-     * 一旦冻住就会让整机或调用方不可用, 一律保护; 系统应用默认保护, 但用户可以在应用面板里
-     * 显式打开「允许冻结此系统应用」放行 (硬保护名单里的关键组件永远不放行).
+     * <p>判定顺序 (v2.0.3): 用户「强制忽略保护规则」({@link #isForceFreeze}) 最先判断 ——
+     * 命中就直接放行(只有 {@code android} 例外); 否则依次: 用户「强制保护」→ 输入法 →
+     * 自动填充 / 通行密钥会话 → Google 服务 → 文件选择器 → 网络代理 →
+     * 系统应用 (需「允许冻结此系统应用」) → 内置白名单.
+     *
+     * <p>注意: {@link #isProtectedForReclaim()} 走的是「忽略强制放行」的版本, 保证「允许冻结」
+     * 不会顺手把系统应用 / 白名单应用的内存也回收掉.
      */
     public boolean isProtected() {
+        return isProtectedInternal(true);
+    }
+
+    /**
+     * 回收侧 (内存回收 / 清理子进程) 的保护判断: 和 {@link #isProtected()} 相同, 但**忽略**
+     * 「强制忽略保护规则」的放行 —— 用户只想放开冻结, 不想让系统界面 / 桌面的内存被回收.
+     */
+    public boolean isProtectedForReclaim() {
+        return isProtectedInternal(false);
+    }
+
+    private boolean isProtectedInternal(boolean honorForceFreeze) {
         if (packageName == null)
+            return true;
+
+        // 手写的「强制忽略保护规则」: 连硬保护名单一起放开 (用户明确要求, 风险自负).
+        // 只有 SystemAppGuard.NEVER_FREEZABLE (android / system_server 自身) 不会走到这里.
+        if (honorForceFreeze && AppConfigs.isForceFreeze(packageName, userId))
+            return false;
+
+        // 用户自己加的「强制保护」优先级最高: 连内置规则里能放行的应用也一律保护.
+        if (AppConfigs.isExtraProtected(packageName, userId))
             return true;
         // 当前输入法必须永久保护: 输入法被冻时系统发不出 show 请求, 没有安全的唤醒路径.
         // 按包名判断, 这样开机兜底 (InputMethodData.refreshFromSettings) 建立的保护也能命中.
@@ -87,8 +112,7 @@ public class AppRecord {
         if (CredentialData.hasActiveSession(this))
             return true;
         // Google 服务默认受保护 (防止冻结 GMS 后 FCM 推送收不到).
-        // 用户在不使用 FCM 时可以在应用面板里显式打开「允许冻结 Google 服务」,
-        // 这时才绕过系统应用 / 内置白名单保护.
+        // 用户在不使用 FCM 时可以在应用面板里显式打开「允许冻结 Google 服务」.
         if (CommonConstants.isGoogleFamily(packageName))
             return !AppConfigs.isGoogleFreezeAllowed(packageName, userId);
 
@@ -102,20 +126,21 @@ public class AppRecord {
             return true;
 
         // 系统应用 (含只装在 /product 的 OEM 预装包) 默认受保护; 用户在应用面板里
-        // 显式打开「允许冻结此系统应用」后才放行. 硬保护名单 (SystemUI / 设置 / providers…)
-        // 即使打开也不放行, 判断在 AppConfigs.isSystemFreezeAllowed 里.
-        if (PKGUtils.isSystemApp(applicationInfo))
-            return !AppConfigs.isSystemFreezeAllowed(packageName, userId);
+        // 显式打开「允许冻结此系统应用」后才放行 (硬保护名单要靠强制忽略规则放开).
+        if (PKGUtils.isSystemApp(applicationInfo)
+                && !AppConfigs.isSystemFreezeOption(packageName, userId))
+            return true;
 
+        // 内置白名单 (SystemUI / 桌面 / 相册 / 天气 / Magisk / 米家…): 默认绝对保护;
+        // 要放行只能靠手写的「强制忽略保护规则」(上面的 honorForceFreeze 分支).
         return CommonConstants.isWhitelistApps(packageName);
     }
 
     /**
-     * 用户自己加的白名单应用.
+     * 用户自己加的白名单应用 (`ApplicationSettings.whiteApps`).
      *
-     * <p>语义: 整应用不参与自动冻结 / 内存回收, 但允许按进程规则或手动做「部分冻结」
-     * (主进程永远不冻结, 见 {@code FreezerService.shouldFreezeProcess}). 这样用户既可以
-     * 让应用整体不被冻死, 又可以单独冻掉它那些占内存又不需要常驻的子进程.
+     * <p>语义: 绝对保护 —— 不自动冻结、不允许手动冻结、不参与内存回收、不清理子进程
+     * (见 {@code FreezerService} 里的多处 {@code isWhiteListed()} 判断).
      */
     public boolean isWhiteListed() {
         return AppConfigs.isWhiteApp(packageName, userId);

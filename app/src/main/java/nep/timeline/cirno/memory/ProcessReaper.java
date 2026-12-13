@@ -100,7 +100,8 @@ public final class ProcessReaper {
     }
 
     private static boolean canReap(AppRecord appRecord, MemorySettings settings, long now, long minFrozenMs) {
-        if (appRecord == null || appRecord.isSystem())
+        // 清理子进程也算「回收」: 手写的强制忽略保护规则只放开冻结, 不应该让它顺手 kill 系统进程.
+        if (appRecord == null || appRecord.isProtectedForReclaim() || appRecord.isWhiteListed())
             return false;
         if (!appRecord.isFrozen())
             return false;

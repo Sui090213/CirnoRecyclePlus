@@ -733,4 +733,66 @@ public class FreezerService {
                 FreezerHandler.sendFreezeMessageIgnoreMessages(appRecord, interval);
         }
     }
+
+    /**
+     * 唤醒路径的「无锁快速解冻」: 只做必须立刻生效的 cgroup 写, 记账 / 上报全部丢给 Freezer 线程.
+     *
+     * <p>专门给运行在**系统关键锁**里的 hook 用 (例如 {@code ActivityRecord.setState} 跑在
+     * WindowManagerGlobalLock 里, 进程死亡的 {@code ProcessList.removeProcessNameLocked} 跑在
+     * AMS 锁里). 这些线程一旦去抢 {@link #LOCK}, 就可能和 Freezer 线程 / 2 秒一次的对齐线程
+     * 形成 ABBA: 系统锁线程等 Freezer 锁, Freezer 锁持有者又在做 cgroup I/O / 系统服务的
+     * binder 调用. 这里把「解冻」这个必须同步完成的动作压缩成几次 cgroup 文件写, 不拿全局锁.
+     *
+     * <p>线程安全: {@code AppRecord.processRecords} 是 CopyOnWriteArrayList, 跨线程遍历安全;
+     * 进程 / 应用的 frozen 标记是 volatile boolean, 允许稍后由 Freezer 线程补齐.
+     */
+    public static void temporaryUnfreezeFast(AppRecord appRecord, String reason, long interval) {
+        if (appRecord == null || appRecord.isProtected())
+            return;
+
+        // 先取消排队中的冻结消息, 否则刚解冻又会按原计划冻回去.
+        FreezerHandler.removeAppMessage(appRecord);
+
+        boolean anyThawed = false;
+        for (ProcessRecord processRecord : appRecord.getProcessRecords()) {
+            if (processRecord == null || processRecord.isDeathProcess() || !processRecord.isFrozen())
+                continue;
+            // 只写 cgroup.freeze=0, 这是「进程能不能响应 resume 事务」的唯一关键动作.
+            FrozenRW.thaw(processRecord.getRunningUid(), processRecord.getPid());
+            processRecord.setFrozen(false);
+            processRecord.setManuallyFrozen(false);
+            anyThawed = true;
+        }
+
+        boolean wasFrozen = appRecord.isFrozen();
+        if (anyThawed)
+            appRecord.setFrozen(false);
+
+        if (!anyThawed && !wasFrozen && !appRecord.isReportedFrozen())
+            return;
+
+        // 记账 (清 frozenSince / 子进程退避 / 上报 unfrozen / 重新安排冻结) 放到 Freezer 线程,
+        // 绝不能在调用方持有的系统锁里做.
+        FreezerHandler.handler.post(() -> afterFastThaw(appRecord, reason, interval));
+    }
+
+    /** {@link #temporaryUnfreezeFast} 的收尾, 只在 Freezer 线程执行. */
+    private static void afterFastThaw(AppRecord appRecord, String reason, long interval) {
+        if (appRecord == null)
+            return;
+        if (appRecord.isProtected() || appRecord.isWhiteListed()) {
+            synchronized (LOCK) {
+                thawLocked(appRecord);
+            }
+            return;
+        }
+        synchronized (LOCK) {
+            reportUnfrozenLocked(appRecord);
+            appRecord.clearFrozenSince();
+            appRecord.resetChildReapState();
+            if (AppConfigs.isFreezeEnabled(appRecord.getPackageName(), appRecord.getUserId()))
+                FreezerHandler.sendFreezeMessageIgnoreMessages(appRecord, interval);
+        }
+        Log.d(appRecord.getPackageNameWithUser() + " " + reason + " (快速解冻)");
+    }
 }

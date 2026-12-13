@@ -50,6 +50,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nep.timeline.cirno.BuildConfig
 import nep.timeline.cirno.GlobalVars
+import nep.timeline.cirno.client.AppOptionsStore
 import nep.timeline.cirno.client.AppPrefs
 import nep.timeline.cirno.client.MilletControl
 import nep.timeline.cirno.configs.ConfigManager
@@ -307,7 +308,87 @@ fun GeneralSettingsCard(
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
 
+        ProtectionRulesSection()
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
         NetworkSpeedThresholdSection()
+    }
+}
+
+/**
+ * 「内置保护规则」说明 (v2.0.3).
+ *
+ * <p>内置名单编译在模块里, 装完之后在**应用面板**里逐个放行 / 强制保护; 这里只显示数量,
+ * 并提供一键清除自定义规则的入口.
+ */
+@Composable
+private fun ProtectionRulesSection() {
+    val context = LocalContext.current
+    var refresh by remember { mutableStateOf(0) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val stats = remember(refresh) { AppOptionsStore.extraRuleStats() }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            "内置保护规则",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            "内置名单（SystemUI / 设置 / 桌面 / 相册 / 天气 / Magisk 等）编译在模块里。" +
+                "装完之后在应用面板里改：打开「强制忽略保护规则」会跳过这个应用的所有「不许冻结」判断" +
+                "（连硬保护名单一起放开，只影响冻结、不影响回收；android 自身例外）；" +
+                "打开「强制保护此应用」可以反过来保护任意应用。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
+        )
+        Text(
+            "当前自定义：强制保护 ${stats.first} 个 · 强制忽略保护规则 ${stats.second} 个",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(top = 8.dp),
+        ) {
+            OutlinedButton(onClick = { refresh++ }) { Text("刷新") }
+            OutlinedButton(
+                onClick = { confirmClear = true },
+                enabled = stats.first > 0 || stats.second > 0,
+            ) { Text("清除自定义规则") }
+        }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("清除自定义保护规则？") },
+            text = {
+                Text(
+                    "会清空「强制保护」和「强制忽略保护规则」两个列表，回到模块内置的默认行为。",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    AppOptionsStore.clearExtraRules { ok ->
+                        refresh++
+                        Toast.makeText(
+                            context,
+                            if (ok) "已清除自定义保护规则" else "清除失败：请检查 root 权限",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }) { Text("清除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text("取消") }
+            },
+        )
     }
 }
 

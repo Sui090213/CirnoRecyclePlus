@@ -57,6 +57,7 @@ import nep.timeline.cirno.client.AppOptionsValue
 import nep.timeline.cirno.client.AppPrefs
 import nep.timeline.cirno.client.ProcessCatalog
 import nep.timeline.cirno.client.RuntimeClient
+import nep.timeline.cirno.configs.checkers.AppConfigs
 import nep.timeline.cirno.configs.settings.AppOptions
 import nep.timeline.cirno.runtime.AppRuntimeState
 import nep.timeline.cirno.runtime.RuntimeAction
@@ -99,11 +100,17 @@ private fun AppOptionsValue.applyTo(options: AppOptions) {
     options.selectedProcesses = LinkedHashSet(selected)
 }
 
-/** 读取结果: 配置文件是否已经生成 + 当前选项 + 是否白名单. */
+/** 读取结果: 配置文件是否已经生成 + 当前选项 + 是否白名单 + 保护规则状态. */
 private data class AppSettingsLoad(
     val configReady: Boolean,
     val options: AppOptionsValue,
     val white: Boolean,
+    /** 是否命中内置白名单 (CommonConstants.whiteApps). */
+    val builtinProtected: Boolean = false,
+    /** 用户是否强制保护了这个应用. */
+    val extraProtected: Boolean = false,
+    /** 用户是否手写了「强制忽略保护规则」(允许冻结). */
+    val forceFreeze: Boolean = false,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -121,6 +128,12 @@ fun AppSettingsContent(
     var loadError by remember { mutableStateOf<String?>(null) }
     var optionsUi by remember { mutableStateOf<AppOptionsValue?>(null) }
     var white by remember { mutableStateOf(false) }
+    // 保护规则状态 (v2.0.3): 内置白名单命中 / 用户强制保护 / 手写的强制忽略规则.
+    var builtinProtected by remember { mutableStateOf(false) }
+    var extraProtected by remember { mutableStateOf(false) }
+    var forceFreeze by remember { mutableStateOf(false) }
+    // 打开「强制忽略保护规则」时的二次确认 (会连硬保护名单一起放开).
+    var showForceConfirm by remember { mutableStateOf(false) }
     var runtime by remember { mutableStateOf<RuntimeState?>(null) }
     // 配置文件还没生成时仍然允许修改 (保存会创建一份新配置), 只给个提示.
     var configReady by remember { mutableStateOf(true) }
@@ -145,6 +158,9 @@ fun AppSettingsContent(
                         configReady = configReady,
                         options = AppOptionsStore.read(packageName, userId),
                         white = AppOptionsStore.isWhite(packageName, userId),
+                        builtinProtected = AppConfigs.isBuiltinWhitelisted(packageName),
+                        extraProtected = AppConfigs.isExtraProtected(packageName, userId),
+                        forceFreeze = AppConfigs.isForceFreeze(packageName, userId),
                     )
                 }
             }.getOrNull()
@@ -155,6 +171,9 @@ fun AppSettingsContent(
         } else {
             optionsUi = result.options
             white = result.white
+            builtinProtected = result.builtinProtected
+            extraProtected = result.extraProtected
+            forceFreeze = result.forceFreeze
             configReady = result.configReady
             writesLocked = nep.timeline.cirno.GlobalVars.configCorrupted
             loaded = true
@@ -185,9 +204,15 @@ fun AppSettingsContent(
         }.getOrDefault(false)
     }
 
-    // 硬保护名单里的系统关键组件 (SystemUI / 设置 / 电话 / 内容提供者…): 面板里只读提示, 不放行.
+    // 硬保护名单里的系统关键组件 (SystemUI / 设置 / 电话 / 内容提供者…):
+    // 默认不放行; v2.0.3 起可以在面板里用「强制忽略保护规则」显式放开 (android 自身除外).
     val systemHardBlocked = remember(packageName) {
         SystemAppGuard.isHardBlocked(packageName)
+    }
+
+    // 连强制忽略规则也放不开的包 (目前只有 android / system_server 自身).
+    val neverFreezable = remember(packageName) {
+        SystemAppGuard.isNeverFreezable(packageName)
     }
 
     val uiRunning = runtime != null
@@ -363,7 +388,9 @@ fun AppSettingsContent(
 
         val current = optionsUi ?: return@Column
         // Google 服务未放行时, 「参与自动冻结」开关没有实际效果, 置灰避免误解.
-        val googleProtected = CommonConstants.isGoogleFamily(packageName) && !current.allowFreezeGoogle
+        // 手写了「强制忽略保护规则」时 Google 保护同样被跳过, 不再置灰.
+        val googleProtected = CommonConstants.isGoogleFamily(packageName) &&
+            !current.allowFreezeGoogle && !forceFreeze
 
         /** 开关「参与自动冻结」的公共逻辑. */
         fun setAutoFreeze(value: Boolean) {
@@ -384,8 +411,11 @@ fun AppSettingsContent(
             if (CommonConstants.isGoogleFamily(packageName)) {
                 AppSwitchRow(
                     title = "允许冻结 Google 服务",
-                    subtitle = "默认关闭以保护 FCM 推送。不使用谷歌推送时可以打开；打开后会解除保护并参与自动冻结，关闭时会恢复保护并解冻。",
-                    checked = current.allowFreezeGoogle,
+                    subtitle = if (forceFreeze)
+                        "已由「强制忽略保护规则」放开。"
+                    else
+                        "默认关闭以保护 FCM 推送。不使用谷歌推送时可以打开；打开后会解除保护并参与自动冻结，关闭时会恢复保护并解冻。",
+                    checked = current.allowFreezeGoogle || forceFreeze,
                     onCheckedChange = { value ->
                         val wasAllowed = current.allowFreezeGoogle
                         update {
@@ -399,7 +429,8 @@ fun AppSettingsContent(
                         // 关闭保护时如果应用正被冻着, 主动解冻一次, 避免一直卡在冻结状态.
                         if (!value && wasAllowed)
                             sendAction(RuntimeAction.TYPE_THAW_APP)
-                    }
+                    },
+                    enabled = !forceFreeze,
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
             }
@@ -413,23 +444,115 @@ fun AppSettingsContent(
                 onCheckedChange = { value -> setAutoFreeze(value) },
                 enabled = !googleProtected
             )
-            if (isSystemPackage) {
-                // 系统应用默认不冻结 (isProtected 里按 freezeSystemApp 判断); 这里给用户显式放行入口.
-                // 硬保护名单里的包 (SystemUI / 设置 / 电话 / providers.*) 开关直接置灰: 打开了也不会生效.
+            if (isSystemPackage && !systemHardBlocked) {
+                // 普通系统应用 (非硬保护): 面板里给显式放行入口.
+                // 硬保护名单里的包只能通过下面的「强制忽略保护规则」放开, 所以这里不显示.
                 AppSwitchRow(
                     title = "允许冻结此系统应用（高危）",
-                    subtitle = if (systemHardBlocked)
-                        "这是系统关键组件，已被硬保护名单挡住，即使打开也不会冻结。"
+                    subtitle = if (forceFreeze)
+                        "已由「强制忽略保护规则」放开。"
                     else
                         "系统应用默认不冻结。打开后它才会参与自动冻结；" +
-                            "SystemUI / 设置 / 内容提供者等关键组件仍然无法冻结。",
-                    checked = current.freezeSystemApp,
+                            "SystemUI / 设置 / 内容提供者等关键组件仍需「强制忽略保护规则」。",
+                    checked = current.freezeSystemApp || forceFreeze,
                     onCheckedChange = { value ->
                         update { if (value) it.copy(freezeSystemApp = true, enabled = true) else it.copy(freezeSystemApp = false) }
                     },
-                    enabled = !systemHardBlocked,
+                    enabled = !forceFreeze && !neverFreezable,
                 )
             }
+
+            // ------------------------------------------------------------------
+            // 保护规则 (v2.0.3 起): 装完之后也能改内置规则, 不用重编 APK.
+            // 「强制忽略保护规则」= 手写 extraFreezeAllowedApps[包名] = true,
+            // 打开后会连硬保护名单一起放开 (只影响冻结, 不影响内存回收).
+            // ------------------------------------------------------------------
+            HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+            AppSwitchRow(
+                title = "强制保护此应用",
+                subtitle = "打开后永不自动 / 手动冻结, 也不参与内存回收 —— 用来保护内置规则没覆盖到的应用",
+                checked = extraProtected,
+                onCheckedChange = { value ->
+                    extraProtected = value
+                    AppOptionsStore.setExtraRule(
+                        packageName, userId,
+                        protect = value, forceFreeze = forceFreeze,
+                    ) { ok ->
+                        if (!ok) {
+                            extraProtected = !value
+                            toast("保存失败: 请检查 root 权限")
+                        }
+                    }
+                    // 刚保护起来时如果它正被冻着, 主动解冻一次.
+                    if (value) sendAction(RuntimeAction.TYPE_THAW_APP)
+                },
+            )
+            AppSwitchRow(
+                title = "强制忽略保护规则（允许冻结）",
+                subtitle = when {
+                    neverFreezable ->
+                        "android 是 system_server 自身，冻住它等于把模块和系统服务一起冻死，无法放开。"
+                    forceFreeze ->
+                        "已跳过所有「不许冻结」规则（含硬保护名单）。只影响冻结，回收保护仍然有效。"
+                    else ->
+                        "打开后跳过内置白名单 / 系统应用 / Google / 代理 / 文件选择器 / 硬保护名单等" +
+                            "所有保护规则；只影响冻结，不影响内存回收。"
+                },
+                checked = forceFreeze,
+                onCheckedChange = { value ->
+                    if (value) {
+                        showForceConfirm = true
+                    } else {
+                        forceFreeze = false
+                        AppOptionsStore.setExtraRule(
+                            packageName, userId,
+                            protect = extraProtected, forceFreeze = false,
+                        ) { ok ->
+                            if (!ok) {
+                                forceFreeze = true
+                                toast("保存失败: 请检查 root 权限")
+                            }
+                        }
+                    }
+                },
+                enabled = !neverFreezable,
+            )
+        }
+
+        if (showForceConfirm) {
+            AlertDialog(
+                onDismissRequest = { showForceConfirm = false },
+                title = { Text("强制忽略所有保护规则？") },
+                text = {
+                    Text(
+                        "这会跳过这个应用的所有「不许冻结」判断，包括内置白名单、系统应用保护、" +
+                            "Google 保护、代理 / 文件选择器保护，以及硬保护名单" +
+                            "（SystemUI / 设置 / 电话 / 内容提供者 / 桌面）。\n\n" +
+                            "只影响冻结，不影响内存回收；但 SystemUI / 桌面这类进程被冻住后可能" +
+                            "黑屏、无法切换应用，通常只能重启恢复。只有 android 自身永远不能放开。\n\n" +
+                            "确定要放开吗？",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showForceConfirm = false
+                        forceFreeze = true
+                        AppOptionsStore.setExtraRule(
+                            packageName, userId,
+                            protect = extraProtected, forceFreeze = true,
+                        ) { ok ->
+                            if (!ok) {
+                                forceFreeze = false
+                                toast("保存失败: 请检查 root 权限")
+                            }
+                        }
+                    }) { Text("仍然放开") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showForceConfirm = false }) { Text("取消") }
+                },
+            )
         }
 
         // 其余豁免类开关收进可折叠的「冻结选项」: 默认收起, 标题右侧显示「已启用 N 项」,

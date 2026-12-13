@@ -89,7 +89,9 @@ public class ActivityResumeThawHook {
             if (!appRecord.isFrozen() && !FreezerService.hasFrozenProcess(appRecord))
                 return;
 
-            FreezerService.temporaryUnfreezeIfNeed(appRecord, "恢复任务(" + state + ")", RESUME_WAKE_HOLD_MS);
+            // 这里跑在 WindowManagerGlobalLock 里: 只能用「无锁快速解冻」, 不能去抢
+            // FreezerService.LOCK 做 cgroup I/O / 记账, 否则会和 AMS 侧线程形成 ABBA 死锁.
+            FreezerService.temporaryUnfreezeFast(appRecord, "恢复任务(" + state + ")", RESUME_WAKE_HOLD_MS);
         } catch (Throwable ignored) {
             // 绝对不能把异常抛回 system_server.
         }

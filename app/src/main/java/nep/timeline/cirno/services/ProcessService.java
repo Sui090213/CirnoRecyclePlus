@@ -163,14 +163,22 @@ public class ProcessService {
         // 进程自然退出 / 被杀后重新对齐「整应用冻结标记 + 系统上报状态」:
         // 否则最后一个冻结进程死亡时 reportedFrozen 会一直为 true, 下次冻结的上报会被去重逻辑跳过,
         // frozenSinceMs 也会停留在旧值 (深度回收会用到它).
+        //
+        // 必须在 Freezer 锁之外做: 这条路径通常由 AMS 在持锁状态下调用
+        // (handleAppDiedLocked -> removeProcessNameLocked), 直接 updateReportedState 会去抢
+        // Freezer 全局锁, 和 WMS 锁里 ActivityRecord.setState 的解冻路径互相等待 (v2.0.2 死锁).
         if (appRecord != null) {
-            try {
-                FreezerService.updateReportedState(appRecord);
-            } catch (Throwable throwable) {
-                Log.w("更新应用冻结状态失败: " + throwable);
-            }
-            if (appEmpty)
-                appRecord.reset();
+            final AppRecord target = appRecord;
+            final boolean resetAfter = appEmpty;
+            FreezerHandler.handler.post(() -> {
+                try {
+                    FreezerService.updateReportedState(target);
+                } catch (Throwable throwable) {
+                    Log.w("更新应用冻结状态失败: " + throwable);
+                }
+                if (resetAfter)
+                    target.reset();
+            });
         }
 
         return appRecord;

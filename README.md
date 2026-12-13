@@ -9,9 +9,13 @@
 > **AI 制作声明**：本项目的大部分代码由 AI 生成 / AI 辅助完成，真人作者已完成测试和部分修改。**如果你介意 AI 参与开发，请不要使用本项目。**
 >
 > 基于 [Freezer-Team/Cirno](https://github.com/Freezer-Team/Cirno)（原 [Nep-Timeline/Cirno](https://github.com/Nep-Timeline/Cirno)）**二次修改**
-> 作者：**flyingr** · 版本：**1.4.1** · 协议：**GPL-3.0**
+> 作者：**flyingr** · 版本：**2.1-beta（测试版）** · 协议：**GPL-3.0**
+>
+> 文档：[模块介绍 INTRO.md](INTRO.md) · [二次开发文档 DEVELOPMENT.md](DEVELOPMENT.md)
 
 **先说明：这是二改，不是原作者的作品。** 原项目「Cirno」的版权归 Nep-Timeline / Freezer-Team 所有，本仓库只是在其基础上加了内存回收和前台内存压制功能，并保持同样的 GPL-3.0 开源协议。
+
+**最新测试版 v2.1-beta**：装完之后可以手写 / 面板开关「强制忽略保护规则」（map 布尔，连硬保护名单也能单个放开，只影响冻结不影响回收，`android` 自身除外）；修复系统锁内 cgroup 写入与 PackageManager 查询导致的 watchdog 死锁；内置白名单对系统应用重新生效；各 OEM 桌面进硬保护名单。稳定版仍是 v2.0.2。完整记录见 [CHANGELOG.md](CHANGELOG.md)。下面 1.x 的描述保留作为历史，细节以当前版本与 [INTRO.md](INTRO.md) 为准。
 
 **v1.4.1（热修）**：修复文件选择器 / 文档提供器卡死与代理类应用网络中断。Activity 启动前、ContentProvider 查询前、返回结果前都会先解冻目标进程；`ACTIVITY_PAUSED` 不再当成进入后台；文件选择器、常见代理 / 防火墙应用默认受保护；ANR 只对确实被冻结的进程抑制。保留 v1.4.0 的长时间冻结深度回收、MemAvailable 水位兜底、严格第三方 / 推送过滤，以及独立的 **ColorOS 17 系统更新禁用模块**。
 

@@ -140,6 +140,68 @@ object AppOptionsStore {
     }
 
     /**
+     * 修改「强制保护 / 强制忽略保护规则」并保存.
+     *
+     * <p>两个列表共用同一条写队列; key 统一用 `packageName#userId` (读取时也兼容只写包名).
+     * 「强制忽略」是 map 布尔: 写 true 才生效, 删掉这条 = 恢复默认保护.
+     *
+     * @param onResult 是否保存成功, 在主线程回调
+     */
+    fun setExtraRule(
+        packageName: String,
+        userId: Int,
+        protect: Boolean,
+        forceFreeze: Boolean,
+        onResult: ((Boolean) -> Unit)? = null,
+    ) {
+        ConfigWriter.submit {
+            val ok = try {
+                val settings = GlobalVars.applicationSettings
+                    ?: ApplicationSettings().also { GlobalVars.applicationSettings = it }
+                if (settings.extraProtectedApps == null)
+                    settings.extraProtectedApps = LinkedHashSet()
+                if (settings.extraFreezeAllowedApps == null)
+                    settings.extraFreezeAllowedApps = LinkedHashMap()
+
+                val key = AppConfigs.key(packageName, userId)
+                if (protect) settings.extraProtectedApps.add(key) else settings.extraProtectedApps.remove(key)
+                if (forceFreeze)
+                    settings.extraFreezeAllowedApps[key] = true
+                else
+                    settings.extraFreezeAllowedApps.remove(key)
+                ConfigManager.manager.saveConfigSU()
+            } catch (t: Throwable) {
+                false
+            }
+            if (onResult != null)
+                mainHandler.post { onResult(ok) }
+        }
+    }
+
+    /** 清空所有「强制保护 / 强制忽略保护规则」自定义规则 (回到纯内置规则). */
+    fun clearExtraRules(onResult: ((Boolean) -> Unit)? = null) {
+        ConfigWriter.submit {
+            val ok = try {
+                val settings = GlobalVars.applicationSettings
+                    ?: ApplicationSettings().also { GlobalVars.applicationSettings = it }
+                settings.extraProtectedApps = LinkedHashSet()
+                settings.extraFreezeAllowedApps = LinkedHashMap()
+                ConfigManager.manager.saveConfigSU()
+            } catch (t: Throwable) {
+                false
+            }
+            if (onResult != null)
+                mainHandler.post { onResult(ok) }
+        }
+    }
+
+    /** 当前自定义规则数量: (强制保护, 强制忽略保护规则). */
+    fun extraRuleStats(): Pair<Int, Int> {
+        val settings = GlobalVars.applicationSettings ?: return 0 to 0
+        return (settings.extraProtectedApps?.size ?: 0) to (settings.extraFreezeAllowedApps?.size ?: 0)
+    }
+
+    /**
      * 取应用选项对象 (只在写队列线程 / 持锁读时使用).
      *
      * <p>没有配置时会创建一份默认选项放进 map; 直接调用会修改共享配置对象, 必须持锁.

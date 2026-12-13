@@ -54,17 +54,63 @@ public class AppConfigs {
     }
 
     /**
-     * 用户是否显式允许冻结这个**系统应用**.
+     * 系统应用是否被用户**在应用面板里**显式允许冻结 (不含「强制忽略保护规则」).
      *
-     * <p>系统应用默认受保护 (见 {@code AppRecord.isProtected()}), 只有用户在应用面板里打开
-     * 「允许冻结此系统应用」之后才返回 true. 硬保护名单里的关键组件
-     * ({@link SystemAppGuard}) 无论配置怎么写都返回 false —— 冻住 SystemUI / 设置 /
-     * providers 这类进程没有任何安全的唤醒路径.
+     * <p>硬保护名单 ({@link SystemAppGuard}) 里的包在这里永远是 false; 要放开硬保护必须靠
+     * {@link #isForceFreeze}, 见它的注释.
      */
-    public static boolean isSystemFreezeAllowed(String pkg, int userId) {
+    public static boolean isSystemFreezeOption(String pkg, int userId) {
         if (pkg == null || SystemAppGuard.isHardBlocked(pkg))
             return false;
         return getOptions(pkg, userId).freezeSystemApp;
+    }
+
+    /** 允许冻结这个系统应用: 面板开关 **或** 手写的强制忽略规则. */
+    public static boolean isSystemFreezeAllowed(String pkg, int userId) {
+        return isForceFreeze(pkg, userId) || isSystemFreezeOption(pkg, userId);
+    }
+
+    /** 这个包是否命中「内置白名单」({@code CommonConstants.whiteApps}). */
+    public static boolean isBuiltinWhitelisted(String pkg) {
+        return pkg != null && CommonConstants.isWhitelistApps(pkg);
+    }
+
+    /**
+     * 用户是否把这个应用设成了「强制保护」(永不冻结、不回收、不清理子进程).
+     *
+     * <p>key 支持两种写法: {@code 包名#userId} (推荐) 或只写 {@code 包名} (对所有用户生效).
+     */
+    public static boolean isExtraProtected(String pkg, int userId) {
+        if (pkg == null)
+            return false;
+        ApplicationSettings settings = GlobalVars.applicationSettings;
+        if (settings == null || settings.extraProtectedApps == null)
+            return false;
+        return settings.extraProtectedApps.contains(pkg + "#" + userId)
+                || settings.extraProtectedApps.contains(pkg);
+    }
+
+    /**
+     * 用户是否手写了「强制忽略保护规则，允许冻结」({@code extraFreezeAllowedApps[包名] = true}).
+     *
+     * <p>命中后 {@code AppRecord.isProtected()} 直接返回 false: 内置白名单 / 系统应用默认保护 /
+     * Google 保护 / 代理 / 文件选择器 / 自动填充 / 输入法 / 硬保护名单都会被跳过.
+     * 唯一的例外是 {@code android} (system_server 自身): 冻住它等于模块把自己的宿主杀掉,
+     * 所以 {@link SystemAppGuard#isNeverFreezable(String)} 的包永远返回 false.
+     *
+     * <p>key 支持 {@code 包名#userId} (精确) 和 {@code 包名} (所有用户); 精确项优先,
+     * 这样可以写一条全局 true 再用 {@code 包名#uid: false} 单独关掉某个用户.
+     */
+    public static boolean isForceFreeze(String pkg, int userId) {
+        if (pkg == null || SystemAppGuard.isNeverFreezable(pkg))
+            return false;
+        ApplicationSettings settings = GlobalVars.applicationSettings;
+        if (settings == null || settings.extraFreezeAllowedApps == null)
+            return false;
+        Boolean exact = settings.extraFreezeAllowedApps.get(pkg + "#" + userId);
+        if (exact != null)
+            return exact;
+        return Boolean.TRUE.equals(settings.extraFreezeAllowedApps.get(pkg));
     }
 
     /**

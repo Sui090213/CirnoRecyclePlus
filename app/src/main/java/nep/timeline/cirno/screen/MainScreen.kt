@@ -782,13 +782,18 @@ private fun AppItem(
     val context = LocalContext.current
     val userId = PKGUtils.getUserId(appInfo.uid)
     val white = AppConfigs.isWhiteApp(appInfo.packageName, userId)
+    // 用户自己开的「强制保护」: 列表里标出来, 免得以为它还能被冻.
+    val extraProtected = AppConfigs.isExtraProtected(appInfo.packageName, userId)
     val googleProtected = CommonConstants.isGoogleFamily(appInfo.packageName) &&
         !AppConfigs.getOptions(appInfo.packageName, userId).allowFreezeGoogle
 
     // 内存: system_server 约 15 秒采样一次并量化到 1 MB; 0 表示读不到, 不显示.
     val isSystemApp = PKGUtils.isSystemApp(appInfo)
-    // 硬保护名单里的系统关键组件 (SystemUI / 设置 / 电话 / 内容提供者…): 显示但永远不能冻结.
+    // 硬保护名单里的系统关键组件 (SystemUI / 设置 / 电话 / 内容提供者…): 默认不能冻结.
     val hardBlocked = SystemAppGuard.isHardBlocked(appInfo.packageName)
+    // 手写的「强制忽略保护规则」: 命中后连硬保护名单都放开 (android 自身除外).
+    val forceFreeze = AppConfigs.isForceFreeze(appInfo.packageName, userId)
+    val neverFreezable = SystemAppGuard.isNeverFreezable(appInfo.packageName)
 
     val memoryBytes = appState?.memoryBytes ?: 0L
     val memoryLabel = remember(memoryBytes) {
@@ -848,6 +853,8 @@ private fun AppItem(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = (if (white) "(白名单) " else "") +
+                            (if (extraProtected) "(受保护) " else "") +
+                            (if (forceFreeze) "(强制放开) " else "") +
                             (if (googleProtected) "(Google 保护) " else "") + appName,
                         style = MaterialTheme.typography.titleMedium,
                         color = when {
@@ -869,8 +876,8 @@ private fun AppItem(
                             maxLines = 1
                         )
                     }
-                    if (hardBlocked) {
-                        // 硬保护名单: 显示了也不能冻, 直接标出来, 免得以为打开开关就能冻 SystemUI.
+                    if (neverFreezable || (hardBlocked && !forceFreeze)) {
+                        // 硬保护名单: 默认不能冻; 只有在手写了「强制忽略保护规则」后才放开.
                         Text(
                             text = "不可冻结",
                             style = MaterialTheme.typography.labelSmall,
@@ -883,7 +890,7 @@ private fun AppItem(
                                 )
                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                         )
-                    } else if (isSystemApp) {
+                    } else if (isSystemApp || hardBlocked) {
                         // 系统应用标记: 提醒这是系统包, 冻结需要在面板里单独放行.
                         Text(
                             text = "系统",

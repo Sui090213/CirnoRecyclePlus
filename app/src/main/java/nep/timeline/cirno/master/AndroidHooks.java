@@ -56,6 +56,10 @@ public class AndroidHooks {
         FileObserver fileObserver = new ConfigFileObserver();
         fileObserver.startWatching();
 
+        // 文件选择器 / 默认文档处理者的名单在后台线程预计算:
+        // 冻结核心里会调 FilePickerGuard.isFilePicker(), 那里不能做 binder 查询 (见该类注释).
+        nep.timeline.cirno.utils.FilePickerGuard.start();
+
         // Cached
         new CacheEnableFreezerHook(classLoader);
         new CacheUseFreezerHook(classLoader);
