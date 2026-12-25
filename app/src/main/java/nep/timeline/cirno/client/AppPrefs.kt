@@ -296,6 +296,7 @@ object AppPrefs {
         val autoCheckUpdate: Boolean,
         val sortBackgroundFirst: Boolean,
         val showInactiveProcesses: Boolean,
+        val showSystemApps: Boolean,
         val backgroundEnabled: Boolean,
         val backgroundAlpha: Float,
         val backgroundDim: Float,
@@ -309,6 +310,7 @@ object AppPrefs {
         autoCheckUpdate = autoCheckUpdate,
         sortBackgroundFirst = sortBackgroundFirst,
         showInactiveProcesses = showInactiveProcesses,
+        showSystemApps = showSystemApps,
         backgroundEnabled = backgroundEnabled,
         backgroundAlpha = backgroundAlpha,
         backgroundDim = backgroundDim,
@@ -323,6 +325,7 @@ object AppPrefs {
         updateAutoCheckUpdate(snapshot.autoCheckUpdate)
         updateSortBackgroundFirst(snapshot.sortBackgroundFirst)
         updateShowInactiveProcesses(snapshot.showInactiveProcesses)
+        updateShowSystemApps(snapshot.showSystemApps)
         updateBackgroundEnabled(snapshot.backgroundEnabled)
         updateBackgroundAlpha(snapshot.backgroundAlpha)
         updateBackgroundDim(snapshot.backgroundDim)

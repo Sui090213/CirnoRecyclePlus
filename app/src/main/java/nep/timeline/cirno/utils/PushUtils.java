@@ -2,6 +2,19 @@ package nep.timeline.cirno.utils;
 
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.Binder;
+import android.os.Handler;
+import android.os.Looper;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import nep.timeline.cirno.services.ActivityManagerService;
+import nep.timeline.cirno.services.FreezerService;
 
 /**
  * 推送相关 action 的识别.
@@ -38,6 +51,104 @@ public final class PushUtils {
     };
 
     private PushUtils() {
+    }
+
+    private static final int SENDER_CACHE_MAX = 128;
+    private static final long SENDER_CACHE_MS = 300_000L;
+    private static final java.util.Set<String> SYSTEM_PUSH_SENDERS = java.util.Set.of(
+            "com.google.android.gms", "com.google.android.gsf", "com.huawei.hwid",
+            "com.xiaomi.xmsf", "com.vivo.vms", "com.oppo.rom");
+    private static final ExecutorService WARM_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "Cirno-PushWarmUp");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private static final Map<String, Long> TRUSTED_SENDERS = new LinkedHashMap<>(16, .75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
+            return size() > SENDER_CACHE_MAX;
+        }
+    };
+    private static final Map<String, Integer> TRUSTED_SENDER_UIDS = new LinkedHashMap<>(16, .75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Integer> eldest) {
+            return size() > SYSTEM_PUSH_SENDERS.size();
+        }
+    };
+
+    /** Verify known push action sender identity before honoring a wakeup. */
+    public static boolean isTrustedPush(Object source, Intent intent) {
+        if (intent == null || !isPushAction(intent.getAction())) return false;
+        String sender = stringField(source, "callerPackage");
+        if (sender == null) sender = stringField(source, "callingPackage");
+        if (sender == null) {
+            try { sender = ActivityManagerService.getContext() == null ? null : ActivityManagerService.getContext().getPackageManager().getNameForUid(Binder.getCallingUid()); }
+            catch (Throwable ignored) { }
+        }
+        if (sender == null) return false;
+        // Only the known platform push packages can enter the trusted cache. This prevents an
+        // arbitrary app that happens to share the platform signature from creating cache entries.
+        if (!SYSTEM_PUSH_SENDERS.contains(sender)) return false;
+        long now = android.os.SystemClock.elapsedRealtime();
+        Object recordedUid = field(source, "callingUid");
+        if (!(recordedUid instanceof Integer)) recordedUid = field(source, "callerUid");
+        if (!(recordedUid instanceof Integer)) return false;
+        int callerUid = (Integer) recordedUid;
+        String cacheKey = sender + "#" + callerUid;
+        synchronized (TRUSTED_SENDERS) { Long until = TRUSTED_SENDERS.get(cacheKey); if (until != null && until >= now) return true; }
+        Integer warmedUid;
+        synchronized (TRUSTED_SENDER_UIDS) { warmedUid = TRUSTED_SENDER_UIDS.get(sender); }
+        if (warmedUid != null && warmedUid == callerUid) {
+            synchronized (TRUSTED_SENDERS) { TRUSTED_SENDERS.put(cacheKey, now + SENDER_CACHE_MS); }
+            return true;
+        }
+        Context context = ActivityManagerService.getContext();
+        if (context == null) return false;
+        boolean trusted = false;
+        try {
+            PackageManager pm = context.getPackageManager();
+            int knownUid = pm.getApplicationInfo(sender, 0).uid;
+            trusted = callerUid == knownUid;
+            if (trusted) synchronized (TRUSTED_SENDER_UIDS) { TRUSTED_SENDER_UIDS.put(sender, knownUid); }
+        } catch (Throwable ignored) { }
+        if (trusted) synchronized (TRUSTED_SENDERS) { TRUSTED_SENDERS.put(cacheKey, now + SENDER_CACHE_MS); }
+        return trusted;
+    }
+
+    private static String stringField(Object object, String field) {
+        try { Object value = object == null ? null : nep.timeline.cirno.reflect.CakeReflection.getObjectField(object, field); return value instanceof String ? (String) value : null; }
+        catch (Throwable ignored) { return null; }
+    }
+
+    private static Object field(Object object, String name) {
+        try { return object == null ? null : nep.timeline.cirno.reflect.CakeReflection.getObjectField(object, name); }
+        catch (Throwable ignored) { return null; }
+    }
+
+    public static boolean isTrustedPush(Object[] args, Intent intent) {
+        if (args == null) return false;
+        for (Object arg : args) if (arg != null && !(arg instanceof Intent)
+                && arg.getClass().getName().endsWith("BroadcastRecord")) return isTrustedPush(arg, intent);
+        return false;
+    }
+
+    /** Resolves only the fixed system push packages; never invokes thaw or freezer handling. */
+    public static void warmUp() {
+        WARM_EXECUTOR.execute(() -> {
+            Context context = ActivityManagerService.getContext();
+            if (context == null) return;
+            PackageManager pm = context.getPackageManager();
+            for (String sender : SYSTEM_PUSH_SENDERS) {
+                try {
+                    int uid = pm.getApplicationInfo(sender, 0).uid;
+                    synchronized (TRUSTED_SENDER_UIDS) { TRUSTED_SENDER_UIDS.put(sender, uid); }
+                } catch (Throwable ignored) { }
+            }
+        });
+    }
+
+    /** Asynchronous target-package wakeup. Call only after isTrustedPush succeeds. */
+    public static void wakeTarget(String packageName) {
+        if (packageName != null && !packageName.isEmpty())
+            WARM_EXECUTOR.execute(() -> FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, "MESSAGE PUSH", PUSH_HOLD_MS));
     }
 
     /** 是否是推送类 action. */

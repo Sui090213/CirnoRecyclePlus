@@ -13,6 +13,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
+import android.os.SystemClock
 
 /**
  * 自定义背景的本地存储.
@@ -27,6 +28,7 @@ object BackgroundStore {
     private const val FILE_NAME = "custom_background.jpg"
     private const val MAX_EDGE = 2560
     private const val MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
+    private const val DOWNLOAD_DEADLINE_MS = 45_000L
 
     /** 保存成功后的结果. */
     data class SavedBackground(
@@ -74,16 +76,21 @@ object BackgroundStore {
     fun importFromUrl(context: Context, rawUrl: String, referer: String? = null): SavedBackground? {
         return runCatching {
             val url = URL(rawUrl.trim())
-            require(url.protocol == "https") { "只支持 https 图片链接" }
+            require(url.protocol == "https" && url.host.lowercase() in setOf(
+                "wallhaven.cc", "w.wallhaven.cc", "th.wallhaven.cc", "picsum.photos", "fastly.picsum.photos"
+            )) { "图片链接主机不受支持" }
+            val deadline = SystemClock.elapsedRealtime() + DOWNLOAD_DEADLINE_MS
             val connection = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                instanceFollowRedirects = true
+                connectTimeout = 10_000
+                readTimeout = 10_000
+                instanceFollowRedirects = false
                 setRequestProperty("User-Agent", "CirnoRecyclePlus/Background")
                 if (!referer.isNullOrBlank())
                     setRequestProperty("Referer", referer)
             }
             try {
+                if (connection.responseCode in 300..399)
+                    error("图片服务器重定向被拒绝")
                 if (connection.responseCode !in 200..299)
                     error("HTTP ${connection.responseCode}")
                 val length = connection.contentLengthLong
@@ -94,6 +101,8 @@ object BackgroundStore {
                     val buffer = ByteArray(64 * 1024)
                     var total = 0
                     while (true) {
+                        if (SystemClock.elapsedRealtime() >= deadline)
+                            error("下载超时")
                         val read = input.read(buffer)
                         if (read < 0)
                             break

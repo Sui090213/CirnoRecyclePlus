@@ -22,9 +22,12 @@ public class UpdateLogicTest {
     }
 
     @Test
-    public void compareVersionNamesIgnoresNonNumericSuffix() {
-        assertEquals(0, UpdateChecker.INSTANCE.compareVersionNames("1.2.0-beta", "1.2.0"));
+    public void compareVersionNamesOrdersPrereleasesBeforeStable() {
+        assertTrue(UpdateChecker.INSTANCE.compareVersionNames("1.2.0-beta", "1.2.0") < 0);
+        assertTrue(UpdateChecker.INSTANCE.compareVersionNames("2.2-beta", "2.2.0") < 0);
         assertTrue(UpdateChecker.INSTANCE.compareVersionNames("1.2.1-beta", "1.2.0") > 0);
+        assertTrue(UpdateChecker.INSTANCE.compareVersionNames("2.1.0-beta2", "2.1.0") < 0);
+        assertTrue(UpdateChecker.INSTANCE.compareVersionNames("2.1.0-beta.2", "2.1.0-beta.10") < 0);
     }
 
     @Test

@@ -5,6 +5,8 @@ import android.os.Process;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 
+import nep.timeline.cirno.services.FreezerBridge;
+
 public class FrozenRW {
     public static final String cgroupV2 = "/sys/fs/cgroup";
     private static final boolean cgroupV2SysAppIsolated;
@@ -29,7 +31,15 @@ public class FrozenRW {
      * @return true 表示写 cgroup.freeze 成功 (进程可能已退出时会返回 false)
      */
     public static boolean frozen(int uid, int pid) {
-        return writeFrozen(uid, pid, 1);
+        // 先通知 binder driver，再冻结 cgroup，令系统服务（尤其 PowerManagerService）
+        // 得知进程冻结并禁用其 wakelock。bridge 不可用时仍退化为原 cgroup 路径。
+        boolean binderFrozen = FreezerBridge.setFrozen(pid, true);
+        if (!binderFrozen && FreezerBridge.isRequired())
+            return false;
+        boolean ok = writeFrozen(uid, pid, 1);
+        if (!ok)
+            FreezerBridge.setFrozen(pid, false);
+        return ok;
     }
 
     /**
@@ -38,6 +48,9 @@ public class FrozenRW {
      * @return true 表示写 cgroup.freeze 成功
      */
     public static boolean thaw(int uid, int pid) {
-        return writeFrozen(uid, pid, 0);
+        // 先恢复调度，再放行 binder 队列。
+        boolean ok = writeFrozen(uid, pid, 0);
+        FreezerBridge.setFrozen(pid, false);
+        return ok;
     }
 }

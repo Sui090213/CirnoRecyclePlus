@@ -89,12 +89,14 @@ public class BroadcastSkipHook {
 
             // 推送广播: 先解冻, 再取消「跳过」决定. 即使前面的 BroadcastIntentHook 没生效,
             // 这里也能保证推送被投递到目标应用.
-            if (PushUtils.isPushAction(action)) {
-                String packageName = PushUtils.packageOf(intent);
-                if (packageName != null)
-                    FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, "MESSAGE PUSH", PushUtils.PUSH_HOLD_MS);
-
-                if (callback.result != null) {
+            String reason = callback.result == null ? null : String.valueOf(callback.result);
+            String packageName = PushUtils.packageOf(intent);
+            boolean trustedPush = PushUtils.isTrustedPush(record, intent);
+            boolean ownFrozenSkip = "Skipping deliver [Cirno Recycle+]: frozen process".equals(reason);
+            if (trustedPush && packageName != null && (reason == null || ownFrozenSkip))
+                PushUtils.wakeTarget(packageName);
+            if (trustedPush && (reason == null || ownFrozenSkip)) {
+                if (ownFrozenSkip) {
                     Log.d("放行推送广播: " + packageName + " (系统原跳过原因: " + callback.result + ")");
                     callback.result = null;
                 }

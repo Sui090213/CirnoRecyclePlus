@@ -32,11 +32,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -45,6 +49,7 @@ import nep.timeline.cirno.client.AppPrefs
 import nep.timeline.cirno.client.BackgroundStore
 import nep.timeline.cirno.ui.BackgroundArtwork
 import nep.timeline.cirno.ui.BUILTIN_BACKGROUNDS
+import nep.timeline.cirno.ui.rememberAccessibilityAnnouncer
 
 /**
  * 自定义背景设置卡.
@@ -60,9 +65,11 @@ import nep.timeline.cirno.ui.BUILTIN_BACKGROUNDS
  * 避免每帧都落盘.
  */
 @Composable
-fun BackgroundSettingsCard() {
+fun BackgroundSettingsCard(forceExpanded: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val announce = rememberAccessibilityAnnouncer()
+    var expanded by rememberSaveable { mutableStateOf(false) }
 
     var busy by remember { mutableStateOf(false) }
     var showUrlDialog by remember { mutableStateOf(false) }
@@ -71,7 +78,10 @@ fun BackgroundSettingsCard() {
     var urlError by remember { mutableStateOf<String?>(null) }
     var integrityError by remember { mutableStateOf<String?>(null) }
 
-    fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+    fun toast(text: String) {
+        Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+        announce(text)
+    }
 
     fun importUri(uri: android.net.Uri) {
         if (busy)
@@ -142,7 +152,19 @@ fun BackgroundSettingsCard() {
         }
     }
 
-    SettingsCard("自定义背景") {
+    val backgroundSummary = when {
+        !AppPrefs.backgroundEnabled -> "已关闭"
+        !AppPrefs.backgroundImagePath.isNullOrBlank() -> "自定义图片"
+        AppPrefs.backgroundPreset != 0 -> "内置渐变"
+        else -> "未选择背景"
+    }
+
+    SettingsCollapsibleCard(
+        title = "自定义背景",
+        summary = backgroundSummary,
+        expanded = expanded || forceExpanded,
+        onToggle = { expanded = !expanded },
+    ) {
         SettingsSwitchRow(
             title = "启用自定义背景",
             subtitle = "背景图会铺满整个 App，设置页、列表、底栏都会透出；关闭后恢复纯色背景",
@@ -157,7 +179,7 @@ fun BackgroundSettingsCard() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            return@SettingsCard
+            return@SettingsCollapsibleCard
         }
 
         Spacer(Modifier.size(10.dp))
@@ -199,7 +221,9 @@ fun BackgroundSettingsCard() {
                         .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator()
+                    CircularProgressIndicator(
+                        modifier = Modifier.semantics { contentDescription = "正在处理背景图片" }
+                    )
                 }
             }
         }
@@ -306,7 +330,11 @@ fun BackgroundSettingsCard() {
             value = AppPrefs.backgroundAlpha,
             onValueChange = { AppPrefs.updateBackgroundAlpha(it, persist = false) },
             onValueChangeFinished = { AppPrefs.commitBackgroundAlpha() },
-            valueRange = 0.05f..1f
+            valueRange = 0.05f..1f,
+            modifier = Modifier.semantics {
+                contentDescription = "背景不透明度"
+                stateDescription = "${(AppPrefs.backgroundAlpha * 100).toInt()}%"
+            }
         )
         Text(
             text = "越小越接近原来的纯色背景，越大背景图越明显。",
@@ -323,7 +351,11 @@ fun BackgroundSettingsCard() {
             value = AppPrefs.backgroundDim,
             onValueChange = { AppPrefs.updateBackgroundDim(it, persist = false) },
             onValueChangeFinished = { AppPrefs.commitBackgroundDim() },
-            valueRange = 0f..0.8f
+            valueRange = 0f..0.8f,
+            modifier = Modifier.semantics {
+                contentDescription = "背景压暗"
+                stateDescription = "${(AppPrefs.backgroundDim * 100).toInt()}%"
+            }
         )
         Text(
             text = "背景太亮时调高一点，保证文字仍然清楚。",

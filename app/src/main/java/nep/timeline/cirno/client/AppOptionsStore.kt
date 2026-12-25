@@ -60,7 +60,8 @@ object AppOptionsStore {
     /** 读取应用选项快照; 没有配置时返回默认值 (不会写入). */
     fun read(packageName: String, userId: Int): AppOptionsValue {
         synchronized(ConfigWriter.LOCK) {
-            val options = getOrCreate(packageName, userId)
+            // 读取只生成快照；浏览应用面板不应把默认值写进共享配置 map。
+            val options = copyOptions(find(packageName, userId) ?: AppOptions())
             options.sanitize()
             return AppOptionsValue(
                 enabled = options.enabled,
@@ -96,12 +97,23 @@ object AppOptionsStore {
         onResult: ((Boolean) -> Unit)? = null,
     ) {
         ConfigWriter.submit {
+            var rollback: (() -> Unit)? = null
             val ok = try {
+                if (GlobalVars.configCorrupted)
+                    throw IllegalStateException("配置文件损坏，写入已锁定")
                 val options = getOrCreate(packageName, userId)
+                val old = copyOptions(options)
+                rollback = { putOptions(packageName, userId, old) }
                 block(options)
                 options.sanitize()
-                ConfigManager.manager.saveConfigSU()
+                val saved = ConfigManager.manager.saveConfigSU()
+                if (!saved) {
+                    putOptions(packageName, userId, old)
+                    rollback = null
+                }
+                saved
             } catch (t: Throwable) {
+                rollback?.invoke()
                 false
             }
             if (onResult != null)
@@ -122,16 +134,29 @@ object AppOptionsStore {
     ) {
         ConfigWriter.submit {
             var changed = false
+            var rollback: (() -> Unit)? = null
             val ok = try {
+                if (GlobalVars.configCorrupted)
+                    throw IllegalStateException("配置文件损坏，写入已锁定")
                 val settings = GlobalVars.applicationSettings
                     ?: ApplicationSettings().also { GlobalVars.applicationSettings = it }
                 if (settings.whiteApps == null)
                     settings.whiteApps = LinkedHashSet()
 
                 val key = AppConfigs.key(packageName, userId)
+                val wasPresent = settings.whiteApps.contains(key)
+                rollback = { if (wasPresent) settings.whiteApps.add(key) else settings.whiteApps.remove(key) }
                 changed = if (white) settings.whiteApps.add(key) else settings.whiteApps.remove(key)
-                if (changed) ConfigManager.manager.saveConfigSU() else true
+                if (changed) {
+                    val saved = ConfigManager.manager.saveConfigSU()
+                    if (!saved) {
+                        if (white) settings.whiteApps.remove(key) else settings.whiteApps.add(key)
+                        rollback = null
+                    }
+                    saved
+                } else true
             } catch (t: Throwable) {
+                rollback?.invoke()
                 false
             }
             if (onResult != null)
@@ -155,7 +180,10 @@ object AppOptionsStore {
         onResult: ((Boolean) -> Unit)? = null,
     ) {
         ConfigWriter.submit {
+            var rollback: (() -> Unit)? = null
             val ok = try {
+                if (GlobalVars.configCorrupted)
+                    throw IllegalStateException("配置文件损坏，写入已锁定")
                 val settings = GlobalVars.applicationSettings
                     ?: ApplicationSettings().also { GlobalVars.applicationSettings = it }
                 if (settings.extraProtectedApps == null)
@@ -164,13 +192,28 @@ object AppOptionsStore {
                     settings.extraFreezeAllowedApps = LinkedHashMap()
 
                 val key = AppConfigs.key(packageName, userId)
+                val hadProtect = settings.extraProtectedApps.contains(key)
+                val oldForce = settings.extraFreezeAllowedApps[key]
+                rollback = {
+                    if (hadProtect) settings.extraProtectedApps.add(key) else settings.extraProtectedApps.remove(key)
+                    if (oldForce == null) settings.extraFreezeAllowedApps.remove(key)
+                    else settings.extraFreezeAllowedApps[key] = oldForce
+                }
                 if (protect) settings.extraProtectedApps.add(key) else settings.extraProtectedApps.remove(key)
                 if (forceFreeze)
                     settings.extraFreezeAllowedApps[key] = true
                 else
                     settings.extraFreezeAllowedApps.remove(key)
-                ConfigManager.manager.saveConfigSU()
+                val saved = ConfigManager.manager.saveConfigSU()
+                if (!saved) {
+                    if (hadProtect) settings.extraProtectedApps.add(key) else settings.extraProtectedApps.remove(key)
+                    if (oldForce == null) settings.extraFreezeAllowedApps.remove(key)
+                    else settings.extraFreezeAllowedApps[key] = oldForce
+                    rollback = null
+                }
+                saved
             } catch (t: Throwable) {
+                rollback?.invoke()
                 false
             }
             if (onResult != null)
@@ -181,13 +224,29 @@ object AppOptionsStore {
     /** 清空所有「强制保护 / 强制忽略保护规则」自定义规则 (回到纯内置规则). */
     fun clearExtraRules(onResult: ((Boolean) -> Unit)? = null) {
         ConfigWriter.submit {
+            var rollback: (() -> Unit)? = null
             val ok = try {
+                if (GlobalVars.configCorrupted)
+                    throw IllegalStateException("配置文件损坏，写入已锁定")
                 val settings = GlobalVars.applicationSettings
                     ?: ApplicationSettings().also { GlobalVars.applicationSettings = it }
+                val oldProtected = LinkedHashSet(settings.extraProtectedApps)
+                val oldForce = LinkedHashMap(settings.extraFreezeAllowedApps)
+                rollback = {
+                    settings.extraProtectedApps = LinkedHashSet(oldProtected)
+                    settings.extraFreezeAllowedApps = LinkedHashMap(oldForce)
+                }
                 settings.extraProtectedApps = LinkedHashSet()
                 settings.extraFreezeAllowedApps = LinkedHashMap()
-                ConfigManager.manager.saveConfigSU()
+                val saved = ConfigManager.manager.saveConfigSU()
+                if (!saved) {
+                    settings.extraProtectedApps = oldProtected
+                    settings.extraFreezeAllowedApps = oldForce
+                    rollback = null
+                }
+                saved
             } catch (t: Throwable) {
+                rollback?.invoke()
                 false
             }
             if (onResult != null)
@@ -215,5 +274,30 @@ object AppOptionsStore {
 
         val key = AppConfigs.key(packageName, userId)
         return settings.appOptions.getOrPut(key) { AppOptions() }
+    }
+
+    private fun find(packageName: String, userId: Int): AppOptions? =
+        GlobalVars.applicationSettings?.appOptions?.get(AppConfigs.key(packageName, userId))
+
+    private fun putOptions(packageName: String, userId: Int, options: AppOptions) {
+        val settings = GlobalVars.applicationSettings ?: return
+        settings.appOptions?.set(AppConfigs.key(packageName, userId), options)
+    }
+
+    private fun copyOptions(source: AppOptions): AppOptions = AppOptions().also { target ->
+        target.enabled = source.enabled
+        target.keepAudio = source.keepAudio
+        target.keepNetwork = source.keepNetwork
+        target.keepAlarms = source.keepAlarms
+        target.keepLocation = source.keepLocation
+        target.keepRecording = source.keepRecording
+        target.keepVpn = source.keepVpn
+        target.allowNetworkSpeedExemption = source.allowNetworkSpeedExemption
+        target.allowReclaim = source.allowReclaim
+        target.wakeOnPush = source.wakeOnPush
+        target.allowFreezeGoogle = source.allowFreezeGoogle
+        target.freezeSystemApp = source.freezeSystemApp
+        target.processMode = source.processMode
+        target.selectedProcesses = LinkedHashSet(source.selected())
     }
 }

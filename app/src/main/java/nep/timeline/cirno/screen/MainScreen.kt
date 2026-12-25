@@ -94,6 +94,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -115,6 +119,7 @@ import nep.timeline.cirno.configs.ConfigManager
 import nep.timeline.cirno.configs.checkers.AppConfigs
 import nep.timeline.cirno.runtime.AppRuntimeState
 import nep.timeline.cirno.runtime.RuntimeState
+import nep.timeline.cirno.ui.rememberAccessibilityAnnouncer
 import nep.timeline.cirno.utils.PKGUtils
 import nep.timeline.cirno.utils.SystemAppGuard
 
@@ -158,6 +163,7 @@ fun MainScreen() {
     // 切页时用来收掉焦点和输入法: 设置页开着搜索切到别的页面, 键盘要跟着消失.
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val announce = rememberAccessibilityAnnouncer()
 
     fun getInstalledApps(context: Context): List<ApplicationInfo> {
         val pm = context.packageManager
@@ -225,6 +231,8 @@ fun MainScreen() {
         apps.value = loaded.first
         appLabels = loaded.second
         appsLoading = false
+        if (hasRoot)
+            announce("应用列表加载完成，共 ${loaded.first.size} 个应用")
     }
 
     // 首次加载; 以及在设置里切换「显示系统软件」后自动重读列表 (开关本身是 snapshot state).
@@ -278,15 +286,16 @@ fun MainScreen() {
                     context,
                     "当前已是最新版本 (v${BuildConfig.VERSION_NAME})",
                     Toast.LENGTH_SHORT
-                ).show()
+                ).also { announce("当前已是最新版本") }.show()
 
                 is UpdateChecker.Result.Failed -> Toast.makeText(
                     context,
                     "检查更新失败: ${result.message}",
                     Toast.LENGTH_SHORT
-                ).show()
+                ).also { announce("检查更新失败") }.show()
 
-                null -> Toast.makeText(context, "检查更新失败", Toast.LENGTH_SHORT).show()
+                null -> Toast.makeText(context, "检查更新失败", Toast.LENGTH_SHORT)
+                    .also { announce("检查更新失败") }.show()
             }
         }
     }
@@ -521,7 +530,8 @@ private fun MainBottomBar(
                 icon = {
                     Icon(
                         imageVector = if (selected) item.icon else item.outlinedIcon,
-                        contentDescription = item.label,
+                        // 底栏项本身带可见文字标签, 图标是装饰性的, 避免读屏重复播报两次.
+                        contentDescription = null,
                     )
                 },
                 label = {
@@ -598,7 +608,8 @@ private fun MainHeader(
                             Text(
                                 text = "设置",
                                 style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.semantics { heading() }
                             )
                             Text(
                                 text = "外观 / 背景 / 通用 / 内存回收 / 关于",
@@ -639,7 +650,10 @@ private fun AppsTab(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (appsLoading) {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                CircularProgressIndicator(
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.semantics { contentDescription = "正在读取应用列表" }
+                )
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(
                     text = "正在读取应用列表…",
@@ -829,7 +843,12 @@ private fun AppItem(
                     indication = ripple(),
                     onClick = onOpen,
                     onLongClick = onLongPress,
+                    onClickLabel = "打开应用设置",
+                    onLongClickLabel = "打开快捷操作面板",
+                    role = Role.Button,
                 )
+                // 整张应用卡片作为一个朗读焦点: 应用名 / 包名 / 状态 / 标签一次读完.
+                .semantics(mergeDescendants = true) {}
                 .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
             Box(
@@ -853,8 +872,8 @@ private fun AppItem(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = (if (white) "(白名单) " else "") +
-                            (if (extraProtected) "(受保护) " else "") +
-                            (if (forceFreeze) "(强制放开) " else "") +
+                            (if (extraProtected && !forceFreeze) "(受保护) " else "") +
+                            (if (forceFreeze && !white) "(强制放开保护规则) " else "") +
                             (if (googleProtected) "(Google 保护) " else "") + appName,
                         style = MaterialTheme.typography.titleMedium,
                         color = when {
@@ -987,6 +1006,7 @@ private fun AppDetailPage(
                         Text(
                             text = target.appName + (if (target.userId == 0) "" else "#${target.userId}"),
                             style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.semantics { heading() },
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )

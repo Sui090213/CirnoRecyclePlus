@@ -55,6 +55,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,6 +74,7 @@ import nep.timeline.cirno.client.BackgroundStore
 import nep.timeline.cirno.client.OnlineGalleryPage
 import nep.timeline.cirno.client.OnlineGalleryRepository
 import nep.timeline.cirno.client.OnlineWallpaper
+import nep.timeline.cirno.ui.rememberAccessibilityAnnouncer
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -77,9 +84,12 @@ private enum class GallerySource(val label: String) {
     PICSUM("Picsum"),
 }
 
-/** 缩略图内存缓存: 位图很小 (240x420), 48 张大约十几 MB, 关闭图库后由 GC 回收. */
+/** 缩略图缓存按真实像素字节计量，避免大量大图长期驻留. */
 private object GalleryThumbCache {
-    val cache = LruCache<String, ImageBitmap>(32)
+    val cache = object : LruCache<String, ImageBitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            (value.width.toLong() * value.height * 4L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
 }
 
 /**
@@ -96,6 +106,7 @@ fun OnlineGalleryDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val announce = rememberAccessibilityAnnouncer()
 
     var source by remember { mutableStateOf(GallerySource.WALLHAVEN) }
     var query by remember { mutableStateOf("") }
@@ -146,9 +157,11 @@ fun OnlineGalleryDialog(
             if (saved != null) {
                 AppPrefs.updateBackgroundImage(saved.path, saved.sha256)
                 Toast.makeText(context, "背景已下载并应用 (SHA-256 已记录)", Toast.LENGTH_SHORT).show()
+                announce("背景已下载并应用")
                 onApplied()
             } else {
                 Toast.makeText(context, "下载或解码失败，换一张试试", Toast.LENGTH_SHORT).show()
+                announce("下载或解码失败，请换一张试试")
             }
         }
     }
@@ -165,7 +178,7 @@ fun OnlineGalleryDialog(
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = MaterialTheme.colorScheme.background
                         ),
-                        title = { Text("在线图库") },
+                        title = { Text("在线图库", modifier = Modifier.semantics { heading() }) },
                         navigationIcon = {
                             IconButton(onClick = onDismiss, enabled = downloadingId == null) {
                                 Icon(Icons.Default.Close, contentDescription = "关闭")
@@ -273,7 +286,12 @@ fun OnlineGalleryDialog(
                                     .background(MaterialTheme.colorScheme.background.copy(alpha = 0.72f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                CircularProgressIndicator()
+                                CircularProgressIndicator(
+                                    modifier = Modifier.semantics {
+                                        contentDescription = "正在加载壁纸"
+                                        liveRegion = LiveRegionMode.Polite
+                                    }
+                                )
                             }
                         }
                         if (!loading && items.isEmpty() && error == null) {
@@ -324,7 +342,13 @@ private fun GalleryCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = "下载并应用此壁纸",
+                onClick = onClick,
+            )
+            .semantics(mergeDescendants = true) {}
             .padding(2.dp)
     ) {
         Box(
@@ -337,7 +361,8 @@ private fun GalleryCard(
         ) {
             RemoteThumbnail(
                 url = item.thumbUrl,
-                contentDescription = (item.author ?: item.source) + " 壁纸",
+                // 卡片整体可点击且下面已有作者 / 来源文字, 缩略图是装饰性的, 不再重复朗读.
+                contentDescription = null,
             )
             if (downloading) {
                 Box(
@@ -369,7 +394,7 @@ private fun GalleryCard(
 }
 
 @Composable
-private fun RemoteThumbnail(url: String, contentDescription: String) {
+private fun RemoteThumbnail(url: String, contentDescription: String?) {
     var bitmap by remember(url) { mutableStateOf(GalleryThumbCache.cache.get(url)) }
     var failed by remember(url) { mutableStateOf(false) }
     LaunchedEffect(url) {
@@ -402,7 +427,11 @@ private fun RemoteThumbnail(url: String, contentDescription: String) {
 
 private fun loadThumbnail(url: String): ImageBitmap? {
     return runCatching {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+        val parsed = URL(url)
+        require(parsed.protocol == "https" && parsed.host.lowercase() in setOf(
+            "wallhaven.cc", "w.wallhaven.cc", "th.wallhaven.cc", "picsum.photos", "fastly.picsum.photos"
+        ))
+        val connection = (parsed.openConnection() as HttpURLConnection).apply {
             connectTimeout = 10_000
             readTimeout = 15_000
             instanceFollowRedirects = true
@@ -427,7 +456,14 @@ private fun loadThumbnail(url: String): ImageBitmap? {
                 }
                 output.toByteArray()
             }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth.toLong() * bounds.outHeight > 80_000_000L)
+                return null
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
+            val options = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
         } finally {
             connection.disconnect()
         }

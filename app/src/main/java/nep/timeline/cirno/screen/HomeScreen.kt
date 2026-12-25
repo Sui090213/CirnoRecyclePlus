@@ -44,6 +44,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -51,6 +53,7 @@ import nep.timeline.cirno.BuildConfig
 import nep.timeline.cirno.R
 import nep.timeline.cirno.client.UpdateChecker
 import nep.timeline.cirno.runtime.RuntimeState
+import nep.timeline.cirno.ui.rememberAccessibilityAnnouncer
 
 /**
  * 首页: 大标题 + 模块状态 + 两个统计卡 + 两个胶囊按钮 + 版本号.
@@ -108,6 +111,7 @@ fun HomeScreen(
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
@@ -120,7 +124,10 @@ fun HomeScreen(
 
         // 2. 模块状态卡片: 左侧图标 + 文字, 右侧状态点.
         Card(
-            modifier = Modifier.fillMaxWidth(),
+            // 状态卡只有展示文字, 合并成一个朗读焦点: 状态 + 说明一次读完.
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) {},
             shape = MaterialTheme.shapes.large,
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -263,7 +270,7 @@ private fun HomeStatCard(
     labelColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     Card(
-        modifier = modifier,
+        modifier = modifier.semantics(mergeDescendants = true) {},
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(
             containerColor = containerColor,
@@ -306,6 +313,7 @@ private data class FrameworkStatus(
  */
 @Composable
 private fun FrameworkCheckCard(rootOk: Boolean, injected: Boolean) {
+    val announce = rememberAccessibilityAnnouncer()
     var status by remember { mutableStateOf(FrameworkStatus()) }
     var refreshTick by remember { mutableIntStateOf(0) }
 
@@ -335,6 +343,16 @@ private fun FrameworkCheckCard(rootOk: Boolean, injected: Boolean) {
                 )
             }.getOrDefault(FrameworkStatus(checked = true))
         }
+        if (rootOk) {
+            val lsposed = if (status.lsposedInstalled) "LSPosed 已安装" else "未检测到 LSPosed"
+            val module = when {
+                status.moduleEnabled -> "模块已启用"
+                status.moduleInstalled -> "模块已停用"
+                else -> "模块未安装"
+            }
+            val injectedText = if (injected) "已注入" else "未注入"
+            announce("框架检测完成：$lsposed，$module，system_server $injectedText")
+        }
     }
 
     Card(
@@ -351,7 +369,9 @@ private fun FrameworkCheckCard(rootOk: Boolean, injected: Boolean) {
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { heading() },
                 )
                 TextButton(onClick = { refreshTick++ }) {
                     Text("重新检测")
@@ -409,6 +429,7 @@ private fun FrameworkRow(label: String, value: String, ok: Boolean) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .semantics(mergeDescendants = true) {}
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

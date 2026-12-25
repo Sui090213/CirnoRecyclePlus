@@ -2,7 +2,7 @@
 
 > 写给接手二次开发的人：项目怎么跑起来、代码怎么组织、改功能要动哪里、发布怎么走。
 >
-> 版本基准：**v2.0.2**（`versionCode=19`）· Android 12–16 · LSPosed（libxposed API 101）
+> 版本基准：**v2.1（正式版）**（`versionCode=22`）· Android 12–16 · LSPosed（libxposed API 101）
 > 上游：[Freezer-Team/Cirno](https://github.com/Freezer-Team/Cirno) · 协议：GPL-3.0
 >
 > 阅读顺序建议：第 1 章了解全貌 → 第 2–4 章能改 hook → 第 5–9 章能动冻结 / 配置 / 内存 →

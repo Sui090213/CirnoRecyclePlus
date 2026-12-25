@@ -20,15 +20,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nep.timeline.cirno.client.ConfigBackup
+import nep.timeline.cirno.ui.rememberAccessibilityAnnouncer
 
 /**
  * 配置导出 / 导入卡片.
@@ -40,16 +44,22 @@ import nep.timeline.cirno.client.ConfigBackup
 @Composable
 fun ConfigBackupCard(
     onImported: () -> Unit = {},
+    forceExpanded: Boolean = false,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val announce = rememberAccessibilityAnnouncer()
+    var expanded by rememberSaveable { mutableStateOf(false) }
 
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<ConfigBackup.ParsedBundle?>(null) }
 
-    fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+    fun toast(text: String) {
+        Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+        announce(text)
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -122,7 +132,12 @@ fun ConfigBackupCard(
         }
     }
 
-    SettingsCard("配置备份") {
+    SettingsCollapsibleCard(
+        title = "配置备份",
+        summary = "导出 / 导入配置（SHA-256 校验）",
+        expanded = expanded || forceExpanded,
+        onToggle = { expanded = !expanded },
+    ) {
         Text(
             text = "导出系统冻结 / 内存配置和界面偏好，或从之前导出的 JSON 恢复。" +
                 "导出包带 SHA-256 校验；导入前会自动备份当前配置。" +
@@ -155,7 +170,12 @@ fun ConfigBackupCard(
         if (busy) {
             Spacer(Modifier.size(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .semantics { contentDescription = "正在处理配置备份" },
+                    strokeWidth = 2.dp
+                )
                 Spacer(Modifier.size(8.dp))
                 Text("处理中…", style = MaterialTheme.typography.bodySmall)
             }

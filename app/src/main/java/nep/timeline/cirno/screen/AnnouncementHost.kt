@@ -50,6 +50,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -113,11 +116,20 @@ fun AnnouncementHost(content: @Composable () -> Unit) {
             }
 
             is AnnouncementChecker.Result.Failed -> {
+                announcement = null
+                urgent = false
+                expanded = false
                 errorMessage = result.message
                 visible = true
             }
 
-            AnnouncementChecker.Result.Empty -> Unit
+            AnnouncementChecker.Result.Empty -> {
+                announcement = null
+                errorMessage = null
+                visible = false
+                urgent = false
+                expanded = false
+            }
         }
     }
 
@@ -132,8 +144,8 @@ fun AnnouncementHost(content: @Composable () -> Unit) {
         }
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (System.currentTimeMillis() - AppPrefs.lastAnnouncementCheckAt() >= ANNOUNCEMENT_CHECK_INTERVAL_MS) {
-                AppPrefs.markAnnouncementChecked()
                 checkAnnouncement()
+                AppPrefs.markAnnouncementChecked()
             }
         }
     }
@@ -238,7 +250,11 @@ private fun AnnouncementBanner(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "查看公告详情",
+                    onClick = onClick,
+                )
                 .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -279,7 +295,11 @@ private fun AnnouncementDetail(announcement: Announcement, onDismiss: () -> Unit
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.48f))
-            .clickable(onClick = onDismiss),
+            .clickable(
+                role = Role.Button,
+                onClickLabel = "关闭公告",
+                onClick = onDismiss,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Card(
@@ -316,6 +336,7 @@ private fun AnnouncementDetail(announcement: Announcement, onDismiss: () -> Unit
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.semantics { heading() },
                 )
                 if (announcement.body.isNotBlank()) {
                     Spacer(modifier = Modifier.height(10.dp))
@@ -396,6 +417,7 @@ private fun UrgentAnnouncementNotice(announcement: Announcement, onDismiss: () -
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.semantics { heading() },
                 )
                 if (announcement.body.isNotBlank()) {
                     Spacer(modifier = Modifier.height(12.dp))

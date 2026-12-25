@@ -6,7 +6,6 @@ import android.os.Build;
 import nep.timeline.cirno.framework.MethodHook;
 import nep.timeline.cirno.reflect.CakeHooker;
 import nep.timeline.cirno.reflect.CakeReflection;
-import nep.timeline.cirno.services.FreezerService;
 import nep.timeline.cirno.services.ProcessService;
 import nep.timeline.cirno.utils.PushUtils;
 import nep.timeline.cirno.utils.SystemChecker;
@@ -50,10 +49,10 @@ public class BroadcastDeliveryHook extends MethodHook {
                     Object intentField = CakeReflection.getObjectField(record, "intent");
                     if (intentField instanceof Intent) {
                         Intent intent = (Intent) intentField;
-                        if (PushUtils.isPushAction(intent.getAction())) {
+                        if (PushUtils.isTrustedPush(record, intent)) {
                             String packageName = PushUtils.packageOf(intent);
                             if (packageName != null)
-                                FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, "MESSAGE PUSH", PushUtils.PUSH_HOLD_MS);
+                                PushUtils.wakeTarget(packageName);
                             return;
                         }
                     }

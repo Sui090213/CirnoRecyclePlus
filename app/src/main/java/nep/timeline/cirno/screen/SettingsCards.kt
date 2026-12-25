@@ -6,6 +6,8 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,13 +38,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +67,7 @@ import nep.timeline.cirno.configs.ConfigManager
 import nep.timeline.cirno.configs.ConfigWriter
 import nep.timeline.cirno.configs.settings.GlobalSettings
 import nep.timeline.cirno.ui.ThemeMode
+import nep.timeline.cirno.ui.rememberAccessibilityAnnouncer
 import kotlin.math.roundToInt
 
 /** 网速豁免阈值滑条上限 (KB/s). 更大阈值基本等于「有流量就不冻结」, 没有实际意义. */
@@ -78,18 +89,30 @@ private val THEME_COLORS = listOf(
  * <p>所有修改立即生效并持久化到 SharedPreferences (见 [AppPrefs]), 不需要重启 App.
  */
 @Composable
-fun AppearanceSettingsCard() {
+fun AppearanceSettingsCard(forceExpanded: Boolean = false) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
     var showCustomDialog by remember { mutableStateOf(false) }
     var hexInput by remember { mutableStateOf(seedToHex(AppPrefs.themeSeed)) }
+    val announce = rememberAccessibilityAnnouncer()
+    val appearanceSummary = if (AppPrefs.monetEnabled) "莫奈取色"
+    else "${themeModeLabel(AppPrefs.themeMode)} · ${seedToHex(AppPrefs.themeSeed)}"
 
-    SettingsCard("外观 / 主题") {
+    SettingsCollapsibleCard(
+        title = "外观 / 主题",
+        summary = appearanceSummary,
+        expanded = expanded || forceExpanded,
+        onToggle = { expanded = !expanded },
+    ) {
         Text(text = "主题模式", style = MaterialTheme.typography.bodyLarge)
         Spacer(Modifier.size(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ThemeMode.entries.forEach { mode ->
                 FilterChip(
                     selected = AppPrefs.themeMode == mode,
-                    onClick = { AppPrefs.updateThemeMode(mode) },
+                    onClick = {
+                        AppPrefs.updateThemeMode(mode)
+                        announce("主题模式已切换为${themeModeLabel(mode)}")
+                    },
                     label = { Text(themeModeLabel(mode)) }
                 )
             }
@@ -128,8 +151,12 @@ fun AppearanceSettingsCard() {
                 THEME_COLORS.forEach { (argb, name) ->
                     ColorDot(
                         argb = argb,
+                        name = name,
                         selected = AppPrefs.themeSeed == argb,
-                        onClick = { AppPrefs.updateThemeSeed(argb) }
+                        onClick = {
+                            AppPrefs.updateThemeSeed(argb)
+                            announce("已选择主题色$name")
+                        }
                     )
                 }
                 TextButton(onClick = {
@@ -204,6 +231,7 @@ fun AppearanceSettingsCard() {
                     } else {
                         AppPrefs.updateThemeSeed(argb)
                         showCustomDialog = false
+                        announce("已应用自定义主题色")
                     }
                 }) {
                     Text("应用")
@@ -228,8 +256,17 @@ fun AppearanceSettingsCard() {
 fun GeneralSettingsCard(
     checkingUpdate: Boolean,
     onCheckUpdate: () -> Unit,
+    networkThresholdContent: (@Composable () -> Unit)? = null,
+    forceExpanded: Boolean = false,
 ) {
-    SettingsCard("通用设置") {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+
+    SettingsCollapsibleCard(
+        title = "通用设置",
+        summary = "更新 · 排序 · 系统应用 · 保护规则 · 网速",
+        expanded = expanded || forceExpanded,
+        onToggle = { expanded = !expanded },
+    ) {
         SettingsSwitchRow(
             title = "自动检查更新",
             subtitle = "打开 App 时检查 GitHub 上的新版本 (12 小时内只查一次)",
@@ -312,8 +349,14 @@ fun GeneralSettingsCard(
 
         HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
 
-        NetworkSpeedThresholdSection()
+        networkThresholdContent?.invoke() ?: NetworkSpeedThresholdSection()
     }
+}
+
+/** 可由设置页父级按搜索状态显式显示/隐藏，避免父卡被卸载时重置 root 读取状态。 */
+@Composable
+fun NetworkSpeedThresholdCard() {
+    NetworkSpeedThresholdSection()
 }
 
 /**
@@ -325,6 +368,7 @@ fun GeneralSettingsCard(
 @Composable
 private fun ProtectionRulesSection() {
     val context = LocalContext.current
+    val announce = rememberAccessibilityAnnouncer()
     var refresh by remember { mutableStateOf(0) }
     var confirmClear by remember { mutableStateOf(false) }
     val stats = remember(refresh) { AppOptionsStore.extraRuleStats() }
@@ -382,6 +426,7 @@ private fun ProtectionRulesSection() {
                             if (ok) "已清除自定义保护规则" else "清除失败：请检查 root 权限",
                             Toast.LENGTH_SHORT,
                         ).show()
+                        announce(if (ok) "已清除自定义保护规则" else "清除失败，请检查 root 权限")
                     }
                 }) { Text("清除") }
             },
@@ -403,7 +448,7 @@ private fun ProtectionRulesSection() {
 private fun NetworkSpeedThresholdSection() {
     var loaded by remember { mutableStateOf(false) }
     var rootOk by remember { mutableStateOf(false) }
-    var writesLocked by remember { mutableStateOf(false) }
+    var writesLocked by remember { mutableStateOf(GlobalVars.configCorrupted) }
     var threshold by remember { mutableStateOf(GlobalSettings.DEFAULT_NETWORK_SPEED_THRESHOLD_KBPS) }
     // 滑条拖动时用 Float 状态, 松手才量化成 10 的倍数并落盘, 避免拖动过程疯狂写文件.
     var sliderValue by remember { mutableStateOf(threshold.toFloat()) }
@@ -444,6 +489,12 @@ private fun NetworkSpeedThresholdSection() {
     }
 
     fun persist(value: Int) {
+        if (GlobalVars.configCorrupted || writesLocked) {
+            writesLocked = true
+            message = "配置文件损坏，写入已锁定；请先到内存设置页确认覆盖"
+            messageIsError = true
+            return
+        }
         message = null
         ConfigWriter.submit {
             val ok = runCatching {
@@ -499,7 +550,15 @@ private fun NetworkSpeedThresholdSection() {
             }
         },
         valueRange = 0f..MAX_NETWORK_SPEED_THRESHOLD_KBPS.toFloat(),
-        enabled = rootOk && !writesLocked
+        enabled = rootOk && !writesLocked,
+        modifier = Modifier.semantics {
+            contentDescription = "网速豁免阈值"
+            stateDescription = when {
+                !loaded -> "读取中"
+                threshold <= 0 -> "已关闭"
+                else -> "$threshold KB 每秒"
+            }
+        }
     )
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         listOf(0 to "关闭", 100 to "100", 500 to "500", 1000 to "1000").forEach { (value, label) ->
@@ -522,7 +581,8 @@ private fun NetworkSpeedThresholdSection() {
             text = it,
             style = MaterialTheme.typography.bodySmall,
             color = if (messageIsError) MaterialTheme.colorScheme.error
-            else MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.primary,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
         )
     }
 }
@@ -535,7 +595,9 @@ private fun NetworkSpeedThresholdSection() {
  * 安装完就已经处理过，这里主要用于查看和恢复.
  */
 @Composable
-fun XiaomiCompatCard() {
+fun XiaomiCompatCard(forceExpanded: Boolean = false) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val announce = rememberAccessibilityAnnouncer()
     val isXiaomi = listOf(Build.MANUFACTURER, Build.BRAND).any { value ->
         value.contains("xiaomi", ignoreCase = true) ||
             value.contains("redmi", ignoreCase = true) ||
@@ -573,12 +635,14 @@ fun XiaomiCompatCard() {
                     message = text
                     messageIsError = true
                     Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+                    announce(text)
                 }
                 result.ok -> {
                     val text = if (disable) disableSuccessText(result) else "已恢复系统 millet，重启后完全生效"
                     message = text
                     messageIsError = false
                     Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+                    announce(text)
                 }
                 result.partial -> {
                     val text = when {
@@ -590,6 +654,7 @@ fun XiaomiCompatCard() {
                     message = text
                     messageIsError = true
                     Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+                    announce(text)
                 }
                 else -> {
                     // 脚本输出里有 "- " 开头的说明行, 不要整段贴到 Toast; 压成一行并截断.
@@ -597,6 +662,7 @@ fun XiaomiCompatCard() {
                     message = text
                     messageIsError = true
                     Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+                    announce(text)
                 }
             }
             status = withContext(Dispatchers.IO) { MilletControl.status() }
@@ -616,7 +682,12 @@ fun XiaomiCompatCard() {
     if (!currentStatus.present || !currentStatus.active)
         return
 
-    SettingsCard("小米 millet 兼容") {
+    SettingsCollapsibleCard(
+        title = "小米 millet 兼容",
+        summary = "系统 millet 检测与一键禁用 / 恢复",
+        expanded = expanded || forceExpanded,
+        onToggle = { expanded = !expanded },
+    ) {
         Text(
             text = "检测到本机 ROM 带 millet（Greeze）并且正在运行，它和本模块会互相抢后台进程，" +
                 "表现为反复冻结 / 解冻、功耗升高。默认走和上游 Cirno 一样的「共存」方案：" +
@@ -751,7 +822,9 @@ fun XiaomiCompatCard() {
 }
 
 @Composable
-private fun ColorDot(    argb: Int,
+private fun ColorDot(
+    argb: Int,
+    name: String,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
@@ -765,7 +838,8 @@ private fun ColorDot(    argb: Int,
                 color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant,
                 shape = CircleShape
             )
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .semantics { contentDescription = "主题色$name" }
     )
 }
 
@@ -787,6 +861,72 @@ internal fun SettingsCard(
     }
 }
 
+/**
+ * 可折叠的设置卡片: 点标题行展开 / 收起, 标题下方显示一行当前摘要.
+ *
+ * <p>搜索时由调用方把 [expanded] 强制置为 true, 保证搜到的内容直接可见;
+ * 清空搜索后恢复用户之前的展开状态. 标题行带按钮角色与展开状态, 供 TalkBack 播报.
+ */
+@Composable
+internal fun SettingsCollapsibleCard(
+    title: String,
+    summary: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = if (expanded) "收起$title" else "展开$title",
+                        onClick = onToggle,
+                    )
+                    .semantics(mergeDescendants = true) {
+                        stateDescription = if (expanded) "已展开" else "已收起"
+                    }
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (summary.isNotBlank()) {
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (expanded) "收起" else "展开",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            if (expanded) {
+                Column(
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    HorizontalDivider(modifier = Modifier.padding(bottom = 8.dp))
+                    content()
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun SettingsSwitchRow(
     title: String,
@@ -797,6 +937,14 @@ internal fun SettingsSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .semantics(mergeDescendants = true) {
+                stateDescription = if (checked) "已开启" else "已关闭"
+            }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -809,7 +957,7 @@ internal fun SettingsSwitchRow(
             )
         }
         Spacer(Modifier.width(8.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 

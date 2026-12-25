@@ -11,7 +11,6 @@ import nep.timeline.cirno.log.Log;
 import nep.timeline.cirno.log.XposedLog;
 import nep.timeline.cirno.reflect.CakeHooker;
 import nep.timeline.cirno.reflect.CakeReflection;
-import nep.timeline.cirno.services.FreezerService;
 import nep.timeline.cirno.utils.PushUtils;
 
 /**
@@ -136,15 +135,14 @@ public class BroadcastIntentHook {
             if (intent == null)
                 return;
 
-            String action = intent.getAction();
-            if (!PushUtils.isPushAction(action))
+            if (!PushUtils.isTrustedPush(args, intent))
                 return;
 
             String packageName = PushUtils.packageOf(intent);
             if (packageName == null)
                 return;
 
-            FreezerService.temporaryUnfreezeIfNeedByPackage(packageName, "MESSAGE PUSH", PushUtils.PUSH_HOLD_MS);
+            PushUtils.wakeTarget(packageName);
         } catch (Throwable ignored) {
             // Hook 回调里的异常绝对不能抛回 system_server.
         }

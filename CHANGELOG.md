@@ -3,6 +3,42 @@
 本文件只记录 **Cirno Recycle+（二改版）** 相对上游 Cirno 的改动。上游自己的更新记录请见
 [Freezer-Team/Cirno](https://github.com/Freezer-Team/Cirno)。
 
+## v2.1 — 2026-12-25
+
+> **正式版**，APK `versionCode=22`、`versionName=2.1`；主模块 `versionCode=22001`。
+> 已发布到 GitHub Releases，`update.json` 指向本次 v2.1 Release。
+
+### 修复
+
+- 修复 binder freezer / wakelock 状态通知与冻结解冻竞态；bridge 不可用时保留安全降级。
+- 修复 SIGKILL 崩溃清理路径的 AMS 未初始化空指针，异常时让系统继续执行原始 kill。
+- 修复伪推送 action 触发解冻、推送广播清除系统拒绝原因、ContentProvider 错解冻、录音 RIID 与定位 provider 跟踪。
+- 修复内存压缩绕过系统节流、回收候选数量限制、swap reclaim 语法、dry-run 副作用与前台 memory.high 状态重试。
+- 修复配置热重载失败消费 mtime、FileObserver 生命周期、RuntimeActions 重复解析、无条件网速采样与空闲 AppRecord 缓存。
+- 修复保护规则 fail-open、配置损坏时写锁绕过、beta 更新比较、公告关闭误报与图库图片解码上限。
+
+### 合并外部 v2.1.x 的 bug 修复（不合并其界面改版）
+
+- 「强制保护」优先于「强制忽略保护规则」；`extraProtected` 永远不可被强制放开覆盖。
+- 系统共享 uid（uid < 10000，如 SystemUI / 设置 / 电话 / 蓝牙）默认保护；用户明确强制放开时
+  只冻结目标进程，不按整个 uid 断网、移闹钟或上报冻结。
+- `isSystemFreezeOption` 同时检查 `isNeverFreezable`；硬保护名单补充三星 / 荣耀 / 一加桌面与
+  telecom / networkstack / bluetooth 核心服务。
+- `ForceFreezeMapAdapter` 保持 fail-closed，保留 `false` 精确覆盖项并跳过无意义的 `null`。
+- `millet_ctl.sh`：去掉重复 `ERROR=OVERLAY_FAILED`、`is_xiaomi` 改用局部变量、备份改为逐行精确
+  比较属性名、`getprop` 只匹配属性名中的 millet、修正「下次重启后」错别字。
+
+### 无障碍与设置页
+
+- TalkBack 适配：纯图标按钮补齐 `contentDescription`，装饰性图片 / 图标不再干扰焦点；
+  开关、滑条、复选框、应用卡片与设置折叠标题提供名称、角色、选中 / 展开状态。
+- 关键操作完成（配置加载、应用设置保存、备份导出 / 导入、主题 / 背景应用、检查更新、
+  立即回收、恢复默认等）增加简短读屏播报。
+- 设置页各分组卡片可折叠 / 展开，标题显示当前摘要；搜索时自动展开命中卡片，清空搜索后
+  恢复原来的展开状态。
+- 设置页最底部新增「赞助支持」卡片，展示用户提供的赞助二维码海报（仅等比例缩小，
+  未裁剪或重绘二维码）。
+
 ## v2.1-beta — 2026-12-13
 
 > **测试版（pre-release）**，APK `versionCode=20`、`versionName=2.1-beta`；主模块 `versionCode=21000`。

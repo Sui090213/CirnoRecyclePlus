@@ -29,6 +29,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import nep.timeline.cirno.BuildConfig
@@ -78,11 +81,20 @@ fun AboutScreen(
     }
 
     Column(
-        modifier = containerModifier
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+        modifier = if (embedded) {
+            // 嵌入设置页折叠卡片时, 左右内边距由外层卡片提供, 这里只留上下间距.
+            containerModifier.padding(vertical = 4.dp)
+        } else {
+            containerModifier.padding(horizontal = 16.dp, vertical = 12.dp)
+        },
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) {},
+            shape = MaterialTheme.shapes.large
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -145,7 +157,8 @@ fun AboutScreen(
                 Text(
                     text = "项目",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.semantics { heading() }
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 AboutLink("GitHub 仓库", REPO_URL) { open(REPO_URL) }
@@ -155,12 +168,18 @@ fun AboutScreen(
             }
         }
 
-        Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) {},
+            shape = MaterialTheme.shapes.large
+        ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
                     text = "兼容性说明",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.semantics { heading() }
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 Text(
@@ -189,12 +208,18 @@ fun AboutScreen(
             }
         }
 
-        Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) {},
+            shape = MaterialTheme.shapes.large
+        ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Text(
                     text = "开源与致谢",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.semantics { heading() }
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
                 Text(
@@ -227,7 +252,12 @@ private fun AboutLink(title: String, subtitle: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = "打开$title",
+                onClick = onClick,
+            )
+            .semantics(mergeDescendants = true) {}
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

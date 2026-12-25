@@ -126,6 +126,8 @@ object AnnouncementChecker {
 
             val announcement = runCatching { parse(text) }.getOrNull()
                 ?: return if (text.isBlank()) Result.Empty else Result.Failed("公告格式不正确")
+            if (announcement.id.isEmpty())
+                return Result.Empty
             return Result.Available(announcement)
         }
 
@@ -181,7 +183,7 @@ object AnnouncementChecker {
             objectValue.get("enabled")?.takeIf { it.isJsonPrimitive }?.asBoolean
         }.getOrNull()
         if (enabled == false)
-            return null
+            return Announcement(id = "", title = "", body = "", level = "", url = null)
 
         fun str(vararg keys: String): String? = keys.firstNotNullOfOrNull { key ->
             runCatching {

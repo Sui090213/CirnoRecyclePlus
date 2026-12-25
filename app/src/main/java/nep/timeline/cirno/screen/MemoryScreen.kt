@@ -5,6 +5,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +59,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,6 +81,7 @@ import nep.timeline.cirno.configs.ConfigWriter
 import nep.timeline.cirno.configs.settings.GlobalSettings
 import nep.timeline.cirno.memory.MemorySettings
 import nep.timeline.cirno.runtime.RuntimeState
+import nep.timeline.cirno.ui.rememberAccessibilityAnnouncer
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -115,6 +123,10 @@ private data class MemoryUiConfig(
     val reapApply: Boolean = false,
     val reapOnlyUnderPressure: Boolean = true,
     val reapMinFrozenMinutes: Int = 30,
+    val reapMinProcessBytes: Long = 32L * MB,
+    val reapMaxProcessesPerApp: Int = 2,
+    val reapCooldownMs: Int = 10 * 60_000,
+    val reapMaxAppsPerCycle: Int = 1,
 )
 
 private fun MemorySettings.toUi(): MemoryUiConfig = MemoryUiConfig(
@@ -148,6 +160,10 @@ private fun MemorySettings.toUi(): MemoryUiConfig = MemoryUiConfig(
     reapApply = reapApply,
     reapOnlyUnderPressure = reapOnlyUnderPressure,
     reapMinFrozenMinutes = reapMinFrozenMinutes,
+    reapMinProcessBytes = reapMinProcessBytes,
+    reapMaxProcessesPerApp = reapMaxProcessesPerApp,
+    reapCooldownMs = reapCooldownMs,
+    reapMaxAppsPerCycle = reapMaxAppsPerCycle,
 )
 
 private fun MemoryUiConfig.applyTo(settings: MemorySettings) {
@@ -180,6 +196,10 @@ private fun MemoryUiConfig.applyTo(settings: MemorySettings) {
     settings.reapApply = reapApply
     settings.reapOnlyUnderPressure = reapOnlyUnderPressure
     settings.reapMinFrozenMinutes = reapMinFrozenMinutes
+    settings.reapMinProcessBytes = reapMinProcessBytes
+    settings.reapMaxProcessesPerApp = reapMaxProcessesPerApp
+    settings.reapCooldownMs = reapCooldownMs
+    settings.reapMaxAppsPerCycle = reapMaxAppsPerCycle
     // 注意: requestSeq 不在这里写, 由 requestReclaimOnce() 单独处理,
     // 否则普通开关保存时会把过期的「立即回收」时间戳又写回去, 导致重复触发.
 }
@@ -304,6 +324,7 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val announce = rememberAccessibilityAnnouncer()
 
     var config by remember { mutableStateOf<MemoryUiConfig?>(null) }
     // 设置页自己也要做一次 root / 配置检查: 内存卡片和运行状态卡都依赖它.
@@ -328,8 +349,13 @@ fun SettingsScreen(
     // 配置损坏(文件存在但解析失败)时先锁住写入, 避免一次误触把默认值整份覆盖上去.
     var writesLocked by remember { mutableStateOf(false) }
 
-    // 高级设置默认收起: 大多数人只需要用预设, 细节参数按需展开.
-    var advancedExpanded by remember { mutableStateOf(false) }
+    // 设置卡片可折叠: 基础设置默认展开, 其余默认收起; 搜索时自动展开命中的卡片.
+    var basicExpanded by rememberSaveable { mutableStateOf(true) }
+    var reapExpanded by rememberSaveable { mutableStateOf(false) }
+    var foregroundExpanded by rememberSaveable { mutableStateOf(false) }
+    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
+    var operateExpanded by rememberSaveable { mutableStateOf(false) }
+    var aboutExpanded by rememberSaveable { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
 
     // 更新检查: 手动检查有新版时弹对话框; checkingUpdate 防止重复点击.
@@ -346,12 +372,16 @@ fun SettingsScreen(
         }
     }
 
-    fun refreshLog() {
-        scope.launch(Dispatchers.IO) {
-            val out = runCatching {
+    fun refreshLog(announceDone: Boolean = false) {
+        scope.launch {
+            val out = withContext(Dispatchers.IO) {
+                runCatching {
                 Shell.cmd("tail -n 30 /data/misc/CirnoRecycle/log/current.log 2>/dev/null").exec().out
-            }.getOrDefault(emptyList())
+                }.getOrDefault(emptyList())
+            }
             logLines = out
+            if (announceDone)
+                announce("运行状态已刷新")
         }
     }
 
@@ -375,8 +405,10 @@ fun SettingsScreen(
         if (ok) {
             writesLocked = GlobalVars.configCorrupted
             config = withContext(Dispatchers.IO) { loadUiConfig() }
+            announce("设置配置加载完成")
         } else {
             errorText = "没有 root 权限, 无法读取或写入配置.\n请在 Magisk / KernelSU / APatch 里给本应用授权."
+            announce("没有 root 权限，无法读取配置")
         }
         refreshPressure()
         refreshLog()
@@ -437,6 +469,7 @@ fun SettingsScreen(
         val new = preset.applyTo(old)
         config = new
         persist(new)
+        announce("已应用${preset.name}回收强度预设")
     }
 
     /** 恢复默认: 用 MemorySettings 的默认值整份覆盖 (含总开关), 只写一次文件. */
@@ -448,6 +481,7 @@ fun SettingsScreen(
         val defaults = MemorySettings().toUi()
         config = defaults
         persist(defaults)
+        announce("已恢复默认设置")
     }
 
     /** 「立即回收一次」: 只写 requestSeq, 由 system_server 检测到变化后强制跑一轮. */
@@ -459,6 +493,7 @@ fun SettingsScreen(
         if (seq <= old.requestSeq)
             return
         config = old.copy(requestSeq = seq)
+        announce("已发送立即回收请求")
         ConfigWriter.submit {
             runCatching {
                 synchronized(WRITE_LOCK) {
@@ -503,13 +538,14 @@ fun SettingsScreen(
                     context,
                     "当前已是最新版本 (v${BuildConfig.VERSION_NAME})",
                     Toast.LENGTH_SHORT
-                ).show()
+                ).also { announce("当前已是最新版本") }.show()
                 is UpdateChecker.Result.Failed -> Toast.makeText(
                     context,
                     "检查更新失败: ${result.message}",
                     Toast.LENGTH_SHORT
-                ).show()
-                null -> Toast.makeText(context, "检查更新失败", Toast.LENGTH_SHORT).show()
+                ).also { announce("检查更新失败") }.show()
+                null -> Toast.makeText(context, "检查更新失败", Toast.LENGTH_SHORT)
+                    .also { announce("检查更新失败") }.show()
             }
         }
     }
@@ -617,6 +653,7 @@ fun SettingsScreen(
 
             // 搜索匹配: 卡片标题 + 关键词 + 卡片内文字关键词, 输入即过滤.
             val query = searchQuery.trim()
+            val searching = query.isNotBlank()
             val showAppearance = settingsCardMatches(
                 query, "外观 / 主题", "外观 主题 莫奈 取色 主题色 颜色 深色 浅色 跟随系统 壁纸 背景"
             )
@@ -653,6 +690,9 @@ fun SettingsScreen(
             val showAbout = settingsCardMatches(
                 query, "关于", "关于 版本 链接 仓库 下载 反馈 兼容性 开源 GPL 致谢 项目 GitHub"
             )
+            val showSponsor = settingsCardMatches(
+                query, "赞助支持", "赞助 捐赠 支持 作者 二维码 请喝咖啡"
+            )
             // 错误 / 写锁提示只在未搜索或命中内存 / 配置类卡片时显示, 避免搜索时干扰.
             val showWarnings = query.isBlank() || showStatus || showBasic || showReap ||
                 showForeground || showAdvanced || showOperate || showBackup
@@ -660,7 +700,7 @@ fun SettingsScreen(
             val memoryCardsVisible = current != null &&
                 (showBasic || showReap || showForeground || showAdvanced || showOperate)
             val anyCardVisible = showAppearance || showBackground || showGeneral || showXiaomi ||
-                showStatus || memoryCardsVisible || showBackup || showAbout
+                showStatus || memoryCardsVisible || showBackup || showAbout || showSponsor
             val nothingMatched = query.isNotBlank() && !anyCardVisible
 
             Column(
@@ -691,15 +731,17 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         // 外观 / 背景 / 通用 / 小米兼容: 不依赖 root 和 system_server 配置.
-                        if (showAppearance) AppearanceSettingsCard()
-                        if (showBackground) BackgroundSettingsCard()
+                        if (showAppearance) AppearanceSettingsCard(forceExpanded = searching)
+                        if (showBackground) BackgroundSettingsCard(forceExpanded = searching)
                         if (showGeneral) {
                             GeneralSettingsCard(
                                 checkingUpdate = checkingUpdate,
-                                onCheckUpdate = { checkUpdateNow() }
+                                onCheckUpdate = { checkUpdateNow() },
+                                networkThresholdContent = { NetworkSpeedThresholdCard() },
+                                forceExpanded = searching,
                             )
                         }
-                        if (showXiaomi) XiaomiCompatCard()
+                        if (showXiaomi) XiaomiCompatCard(forceExpanded = searching)
 
                         // 内存回收入口: 运行状态 + 基础 / 深度 / 前台 / 高级 / 操作.
                         if (showStatus) {
@@ -710,7 +752,7 @@ fun SettingsScreen(
                                 logLines = logLines,
                                 onRefresh = {
                                     refreshPressure()
-                                    refreshLog()
+                                    refreshLog(announceDone = true)
                                 }
                             )
                         }
@@ -746,6 +788,7 @@ fun SettingsScreen(
                                             )
                                             TextButton(onClick = {
                                                 writesLocked = false
+                                                GlobalVars.configCorrupted = false
                                                 errorText = null
                                             }) {
                                                 Text("仍要写入（覆盖损坏的配置）")
@@ -758,7 +801,12 @@ fun SettingsScreen(
                             // ----------------------------------------------------------
                             // B. 基础设置: 总开关 + 回收强度预设 + 常被用到的开关
                             // ----------------------------------------------------------
-                            if (showBasic) SectionCard("基础设置") {
+                            if (showBasic) CollapsibleCard(
+                                title = "基础设置",
+                                subtitle = "总开关、回收强度预设与常用开关",
+                                expanded = basicExpanded || searching,
+                                onToggle = { basicExpanded = !basicExpanded }
+                            ) {
                                 SwitchRow(
                                     title = "启用内存回收",
                                     subtitle = "关闭后 L0/L2 与前台压制全部停止",
@@ -826,7 +874,12 @@ fun SettingsScreen(
                             // ----------------------------------------------------------
                             // B2. 长时间冻结后的子进程深度回收
                             // ----------------------------------------------------------
-                            if (showReap) SectionCard("长时间冻结深度回收") {
+                            if (showReap) CollapsibleCard(
+                                title = "长时间冻结深度回收",
+                                subtitle = "冻结较久后回收非必要子进程",
+                                expanded = reapExpanded || searching,
+                                onToggle = { reapExpanded = !reapExpanded }
+                            ) {
                                 SwitchRow(
                                     title = "回收非必要子进程",
                                     subtitle = "冻结超过设定时间后，回收 :appbrand / :xweb / :sandbox 等容器子进程；主进程、推送通道、系统应用不动",
@@ -858,6 +911,40 @@ fun SettingsScreen(
                                             }
                                         }
                                     )
+                                    SliderRow(
+                                        title = "子进程最小 RSS",
+                                        valueText = "${current.reapMinProcessBytes / MB} MB",
+                                        value = (current.reapMinProcessBytes / MB).toFloat(),
+                                        range = 0f..256f,
+                                        steps = 15,
+                                        onChangeFinished = { value ->
+                                            update { it.copy(reapMinProcessBytes = value.roundToInt().toLong() * MB) }
+                                        }
+                                    )
+                                    SliderRow(
+                                        title = "每应用最多处理进程数",
+                                        valueText = "${current.reapMaxProcessesPerApp} 个",
+                                        value = current.reapMaxProcessesPerApp.toFloat(),
+                                        range = 1f..8f,
+                                        steps = 6,
+                                        onChangeFinished = { value -> update { it.copy(reapMaxProcessesPerApp = value.roundToInt()) } }
+                                    )
+                                    SliderRow(
+                                        title = "应用回收冷却",
+                                        valueText = "${current.reapCooldownMs / 60_000} 分钟",
+                                        value = (current.reapCooldownMs / 60_000).toFloat(),
+                                        range = 1f..60f,
+                                        steps = 58,
+                                        onChangeFinished = { value -> update { it.copy(reapCooldownMs = value.roundToInt() * 60_000) } }
+                                    )
+                                    SliderRow(
+                                        title = "每周期最多处理应用数",
+                                        valueText = "${current.reapMaxAppsPerCycle} 个",
+                                        value = current.reapMaxAppsPerCycle.toFloat(),
+                                        range = 1f..4f,
+                                        steps = 2,
+                                        onChangeFinished = { value -> update { it.copy(reapMaxAppsPerCycle = value.roundToInt()) } }
+                                    )
                                     Text(
                                         text = "只处理已完整冻结、非可见、非音频 / 定位 / VPN 的应用；每个应用最多 2 轮，之后退避 6 小时。",
                                         style = MaterialTheme.typography.bodySmall,
@@ -869,7 +956,12 @@ fun SettingsScreen(
                             // ----------------------------------------------------------
                             // C. 前台内存压制: 只留总开关, 细节收进高级设置
                             // ----------------------------------------------------------
-                            if (showForeground) SectionCard("前台内存压制 (实验性)") {
+                            if (showForeground) CollapsibleCard(
+                                title = "前台内存压制 (实验性)",
+                                subtitle = "限制前台应用的内存软上限",
+                                expanded = foregroundExpanded || searching,
+                                onToggle = { foregroundExpanded = !foregroundExpanded }
+                            ) {
                                 SwitchRow(
                                     title = "启用前台内存压制",
                                     subtitle = "前台内存失控时先限流, 避免整机 OOM; 需要内核支持 top-app memory.high",
@@ -889,7 +981,7 @@ fun SettingsScreen(
                             if (showAdvanced) CollapsibleCard(
                                 title = "高级设置",
                                 subtitle = "阈值、轮数、上限等细节参数, 不确定就用上面的回收强度预设",
-                                expanded = advancedExpanded,
+                                expanded = advancedExpanded || searching,
                                 onToggle = { advancedExpanded = !advancedExpanded }
                             ) {
                                 // PSI 采样与节奏
@@ -1129,7 +1221,12 @@ fun SettingsScreen(
                             // ----------------------------------------------------------
                             // E. 操作: 立即回收 / 刷新 / 恢复默认
                             // ----------------------------------------------------------
-                            if (showOperate) SectionCard("操作") {
+                            if (showOperate) CollapsibleCard(
+                                title = "操作",
+                                subtitle = "立即回收、刷新状态与恢复默认",
+                                expanded = operateExpanded || searching,
+                                onToggle = { operateExpanded = !operateExpanded }
+                            ) {
                                 Button(
                                     onClick = { requestReclaimOnce() },
                                     enabled = current.enabled,
@@ -1145,7 +1242,7 @@ fun SettingsScreen(
                                     TextButton(
                                         onClick = {
                                             refreshPressure()
-                                            refreshLog()
+                                            refreshLog(announceDone = true)
                                         },
                                         modifier = Modifier.weight(1f)
                                     ) {
@@ -1180,19 +1277,36 @@ fun SettingsScreen(
                                     config = loadUiConfig()
                                     writesLocked = GlobalVars.configCorrupted
                                     errorText = null
-                                }
+                                },
+                                forceExpanded = searching,
                             )
                         }
                     }
 
                     // 关于: 原「关于」tab 的内容并入设置页末尾; 它自带 12dp 左右内边距.
                     if (showAbout) {
-                        AboutScreen(
-                    runtime = activeRuntime,
-                    rootOk = activeRootOk,
-                    configOk = activeConfigOk,
-                    embedded = true,
-                )
+                        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            CollapsibleCard(
+                                title = "关于",
+                                subtitle = "版本 · 项目链接 · 兼容性 · 开源致谢",
+                                expanded = aboutExpanded || searching,
+                                onToggle = { aboutExpanded = !aboutExpanded }
+                            ) {
+                                AboutScreen(
+                                    runtime = activeRuntime,
+                                    rootOk = activeRootOk,
+                                    configOk = activeConfigOk,
+                                    embedded = true,
+                                )
+                            }
+                        }
+                    }
+
+                    // 赞助支持: 固定放在所有设置和关于的最下面, 使用用户提供的原始二维码海报.
+                    if (showSponsor) {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            SponsorCard()
+                        }
                     }
                 }
             }
@@ -1243,7 +1357,9 @@ private fun LoadingCard(errorText: String?) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            CircularProgressIndicator()
+            CircularProgressIndicator(
+                modifier = Modifier.semantics { contentDescription = "正在读取配置" }
+            )
             Text(
                 text = errorText ?: "正在读取配置…",
                 style = MaterialTheme.typography.bodyMedium,
@@ -1295,7 +1411,9 @@ private fun StatusCard(
                     text = statusText,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { liveRegion = LiveRegionMode.Polite }
                 )
                 TextButton(onClick = onRefresh) {
                     Text("刷新")
@@ -1323,7 +1441,12 @@ private fun StatusCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = { logExpanded = !logExpanded }) {
+                TextButton(
+                    onClick = { logExpanded = !logExpanded },
+                    modifier = Modifier.semantics {
+                        stateDescription = if (logExpanded) "最近日志已展开" else "最近日志已收起"
+                    }
+                ) {
                     Text(if (logExpanded) "收起" else "展开")
                 }
             }
@@ -1376,7 +1499,14 @@ private fun CollapsibleCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onToggle)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = if (expanded) "收起$title" else "展开$title",
+                        onClick = onToggle,
+                    )
+                    .semantics(mergeDescendants = true) {
+                        stateDescription = if (expanded) "已展开" else "已收起"
+                    }
                     .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1423,6 +1553,14 @@ private fun SwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .semantics(mergeDescendants = true) {
+                stateDescription = if (checked) "已开启" else "已关闭"
+            }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1437,7 +1575,7 @@ private fun SwitchRow(
             }
         }
         Spacer(Modifier.width(8.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
@@ -1478,7 +1616,11 @@ private fun SliderRow(
             onValueChange = { local = it },
             valueRange = range,
             steps = steps,
-            onValueChangeFinished = { onChangeFinished(local) }
+            onValueChangeFinished = { onChangeFinished(local) },
+            modifier = Modifier.semantics {
+                contentDescription = title
+                stateDescription = valueText
+            }
         )
     }
 }

@@ -147,11 +147,44 @@ object UpdateChecker {
             if (a != b)
                 return a.compareTo(b)
         }
+        // A prerelease is older than the corresponding stable release; keep the numeric
+        // comparison above so versions with different numeric components retain their order.
+        val leftPre = hasPrerelease(left)
+        val rightPre = hasPrerelease(right)
+        if (leftPre != rightPre)
+            return if (leftPre) -1 else 1
+        return comparePrerelease(left, right)
+    }
+
+    private fun hasPrerelease(value: String): Boolean =
+        value.trim().removePrefix("v").removePrefix("V").substringBefore('+').contains('-')
+
+    private fun comparePrerelease(left: String, right: String): Int {
+        val leftSuffix = left.trim().removePrefix("v").removePrefix("V").substringAfter('-', "").substringBefore('+')
+        val rightSuffix = right.trim().removePrefix("v").removePrefix("V").substringAfter('-', "").substringBefore('+')
+        if (leftSuffix.isEmpty() || rightSuffix.isEmpty()) return 0
+        val a = leftSuffix.split('.', '-')
+        val b = rightSuffix.split('.', '-')
+        for (index in 0 until maxOf(a.size, b.size)) {
+            if (index >= a.size) return -1
+            if (index >= b.size) return 1
+            val an = a[index].toIntOrNull()
+            val bn = b[index].toIntOrNull()
+            val compared = when {
+                an != null && bn != null -> an.compareTo(bn)
+                an != null -> -1
+                bn != null -> 1
+                else -> a[index].compareTo(b[index], ignoreCase = true)
+            }
+            if (compared != 0) return compared
+        }
         return 0
     }
 
     private fun versionNumbers(value: String): List<Int> =
-        Regex("\\d+").findAll(value.trim().removePrefix("v").removePrefix("V"))
+        Regex("\\d+").findAll(
+            value.trim().removePrefix("v").removePrefix("V").substringBefore('-').substringBefore('+')
+        )
             .mapNotNull { it.value.toIntOrNull() }
             .toList()
 

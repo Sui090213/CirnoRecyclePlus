@@ -11,6 +11,7 @@ import com.topjohnwu.superuser.io.SuFile
 import nep.timeline.cirno.BuildConfig
 import nep.timeline.cirno.GlobalVars
 import nep.timeline.cirno.configs.ConfigManager
+import nep.timeline.cirno.configs.ConfigWriter
 import nep.timeline.cirno.configs.settings.ApplicationSettings
 import nep.timeline.cirno.configs.settings.GlobalSettings
 import nep.timeline.cirno.utils.RWUtils
@@ -54,7 +55,7 @@ object ConfigBackup {
     )
 
     /** 写出导出包到 SAF 的 Uri. */
-    fun export(context: Context, uri: Uri): Result<Summary> = runCatching {
+    fun export(context: Context, uri: Uri): Result<Summary> = synchronized(ConfigWriter.LOCK) { runCatching {
         ensureRoot()
         val globalJson = readConfigFile(GLOBAL_FILE) { gson.toJson(GlobalVars.globalSettings ?: GlobalSettings()) }
         val applicationJson = readConfigFile(APPLICATION_FILE) {
@@ -91,7 +92,7 @@ object ConfigBackup {
             hasUiPrefs = true,
             sha256 = hash,
         )
-    }
+    } }
 
     /** 读取并校验导出包, 不写入任何文件. */
     fun readAndVerify(context: Context, uri: Uri): Result<ParsedBundle> = runCatching {
@@ -161,7 +162,7 @@ object ConfigBackup {
      * <p>会先把当前配置写成同目录的时间戳备份; 写入后调用 [ConfigManager.readConfigSU]
      * 重新解析, 失败则尝试用备份回滚.
      */
-    fun apply(bundle: ParsedBundle): Result<Unit> = runCatching {
+    fun apply(bundle: ParsedBundle): Result<Unit> = synchronized(ConfigWriter.LOCK) { runCatching {
         ensureRoot()
         val oldGlobal = readConfigFileOrNull(GLOBAL_FILE)
         val oldApplication = readConfigFileOrNull(APPLICATION_FILE)
@@ -187,6 +188,7 @@ object ConfigBackup {
                 error("导入后读回内容与导出包不一致")
 
             bundle.uiPrefs?.let { AppPrefs.restoreSnapshot(it) }
+            Unit
         } catch (t: Throwable) {
             // 回滚: 有旧内容就写回, 没有就删除新写出来的文件.
             if (oldGlobal != null) runCatching { writeConfigFile(GLOBAL_FILE, oldGlobal) }
@@ -196,7 +198,7 @@ object ConfigBackup {
             runCatching { ConfigManager.manager.readConfigSU() }
             throw t
         }
-    }
+    } }
 
     private fun ensureRoot() {
         val root = runCatching { Shell.getShell().isRoot }.getOrDefault(false)
@@ -247,6 +249,7 @@ object ConfigBackup {
         addProperty("autoCheckUpdate", snapshot.autoCheckUpdate)
         addProperty("sortBackgroundFirst", snapshot.sortBackgroundFirst)
         addProperty("showInactiveProcesses", snapshot.showInactiveProcesses)
+        addProperty("showSystemApps", snapshot.showSystemApps)
         addProperty("backgroundEnabled", snapshot.backgroundEnabled)
         addProperty("backgroundAlpha", snapshot.backgroundAlpha.toDouble())
         addProperty("backgroundDim", snapshot.backgroundDim.toDouble())
@@ -273,6 +276,7 @@ object ConfigBackup {
             autoCheckUpdate = bool("autoCheckUpdate", base.autoCheckUpdate),
             sortBackgroundFirst = bool("sortBackgroundFirst", base.sortBackgroundFirst),
             showInactiveProcesses = bool("showInactiveProcesses", base.showInactiveProcesses),
+            showSystemApps = bool("showSystemApps", base.showSystemApps),
             backgroundEnabled = bool("backgroundEnabled", base.backgroundEnabled),
             backgroundAlpha = float("backgroundAlpha", base.backgroundAlpha).coerceIn(0.05f, 1f),
             backgroundDim = float("backgroundDim", base.backgroundDim).coerceIn(0f, 0.8f),

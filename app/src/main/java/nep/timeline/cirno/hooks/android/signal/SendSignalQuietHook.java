@@ -32,16 +32,23 @@ public class SendSignalQuietHook extends MethodHook {
         return new CakeHooker.Callback() {
             @Override
             public void call(CakeHooker.BeforeHookCallback callback) {
-                int pid = (int) callback.getArgs()[0];
-                int signal = (int) callback.getArgs()[1];
-                if (signal != Process.SIGNAL_KILL)
-                    return;
+                try {
+                    Object[] args = callback.getArgs();
+                    if (args.length < 2 || !(args[0] instanceof Integer) || !(args[1] instanceof Integer))
+                        return;
+                    int pid = (int) args[0];
+                    int signal = (int) args[1];
+                    if (signal != Process.SIGNAL_KILL)
+                        return;
 
-                ProcessRecord processRecord = ProcessService.getProcessRecordByPid(pid);
-                if (processRecord == null || processRecord.isDeathProcess())
-                    return;
+                    ProcessRecord processRecord = ProcessService.getProcessRecordByPid(pid);
+                    if (processRecord == null || processRecord.isDeathProcess())
+                        return;
 
-                ProcessService.removeProcessRecordWithoutThawIfCurrent(processRecord, "SIGKILL(quiet)");
+                    ProcessService.removeProcessRecordWithoutThawIfCurrent(processRecord, "SIGKILL(quiet)");
+                } catch (Throwable ignored) {
+                    // 崩溃处理器本身的 kill 路径不能再被 hook 异常打断。
+                }
             }
         };
     }

@@ -40,6 +40,13 @@ object OnlineGalleryRepository {
     private const val TIMEOUT_MS = 12_000
     private const val MAX_BYTES = 2 * 1024 * 1024
     private const val PAGE_SIZE = 24
+    private val IMAGE_HOSTS = setOf("wallhaven.cc", "w.wallhaven.cc", "th.wallhaven.cc", "picsum.photos", "fastly.picsum.photos")
+
+    private fun safeImageUrl(raw: String?): String? = raw?.let {
+        runCatching { URL(it) }.getOrNull()?.takeIf { url ->
+            url.protocol == "https" && url.host.lowercase() in IMAGE_HOSTS
+        }?.toString()
+    }
 
     suspend fun searchWallhaven(query: String, page: Int): Result<OnlineGalleryPage> =
         withContext(Dispatchers.IO) {
@@ -63,10 +70,10 @@ object OnlineGalleryRepository {
                 val items = buildList {
                     for (element in data) {
                         val item = element.takeIf { it.isJsonObject }?.asJsonObject ?: continue
-                        val path = item.str("path") ?: continue
+                        val path = safeImageUrl(item.str("path")) ?: continue
                         val thumbs = item.getAsJsonObject("thumbs")
-                        val thumb = thumbs?.str("large")
-                            ?: thumbs?.str("original")
+                        val thumb = safeImageUrl(thumbs?.str("large"))
+                            ?: safeImageUrl(thumbs?.str("original"))
                             ?: path
                         val uploader = item.getAsJsonObject("uploader")
                         add(
@@ -96,13 +103,15 @@ object OnlineGalleryRepository {
                 for (element in array) {
                     val item = element.takeIf { it.isJsonObject }?.asJsonObject ?: continue
                     val id = item.str("id") ?: continue
+                    val thumbUrl = safeImageUrl("https://picsum.photos/id/$id/240/420") ?: continue
+                    val fullUrl = safeImageUrl("https://picsum.photos/id/$id/1080/2400") ?: continue
                     val width = item.get("width")?.takeIf { !it.isJsonNull }?.asInt ?: 0
                     val height = item.get("height")?.takeIf { !it.isJsonNull }?.asInt ?: 0
                     add(
                         OnlineWallpaper(
                             id = id,
-                            thumbUrl = "https://picsum.photos/id/$id/240/420",
-                            fullUrl = "https://picsum.photos/id/$id/1080/2400",
+                            thumbUrl = thumbUrl,
+                            fullUrl = fullUrl,
                             pageUrl = item.str("url"),
                             author = item.str("author"),
                             resolution = if (width > 0 && height > 0) "$width x $height" else null,

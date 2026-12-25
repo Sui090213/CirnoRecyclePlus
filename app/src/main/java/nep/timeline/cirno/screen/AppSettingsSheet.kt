@@ -1,8 +1,10 @@
 package nep.timeline.cirno.screen
 
 import android.content.pm.PackageManager
+import android.os.Process
 import android.widget.Toast
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -42,6 +44,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -64,6 +70,7 @@ import nep.timeline.cirno.runtime.RuntimeAction
 import nep.timeline.cirno.runtime.RuntimeState
 import nep.timeline.cirno.utils.PKGUtils
 import nep.timeline.cirno.utils.SystemAppGuard
+import nep.timeline.cirno.ui.rememberAccessibilityAnnouncer
 import java.util.LinkedHashSet
 import java.util.concurrent.ConcurrentHashMap
 
@@ -123,6 +130,7 @@ fun AppSettingsContent(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val announce = rememberAccessibilityAnnouncer()
 
     var loaded by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
@@ -144,6 +152,8 @@ fun AppSettingsContent(
 
     fun toast(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        // Toast 在部分 ROM / 读屏设置下不会自动播报, 关键操作结果额外明确播报一次.
+        announce(message)
     }
 
     // 读配置 (要走 root, 放 IO 线程).
@@ -178,6 +188,7 @@ fun AppSettingsContent(
             writesLocked = nep.timeline.cirno.GlobalVars.configCorrupted
             loaded = true
             loadError = null
+            announce("应用设置加载完成")
         }
     }
 
@@ -210,6 +221,15 @@ fun AppSettingsContent(
         SystemAppGuard.isHardBlocked(packageName)
     }
 
+    // 系统共享 uid (1000 / 1001 等): 与 SystemUI / 电话等共用. 默认保护; 用户明确
+    // 强制放开后 system_server 也只冻结目标进程, 不会按整个 uid 断网 / 移闹钟 / 上报冻结.
+    val appUid = remember(packageName) {
+        runCatching {
+            context.packageManager.getApplicationInfo(packageName, 0).uid
+        }.getOrDefault(-1)
+    }
+    val systemSharedUid = appUid >= 0 && appUid < Process.FIRST_APPLICATION_UID
+
     // 连强制忽略规则也放不开的包 (目前只有 android / system_server 自身).
     val neverFreezable = remember(packageName) {
         SystemAppGuard.isNeverFreezable(packageName)
@@ -233,8 +253,10 @@ fun AppSettingsContent(
             userId = userId,
             block = { options -> new.applyTo(options) },
             onResult = { ok ->
-                if (!ok)
+                if (!ok) {
+                    optionsUi = old
                     toast("保存失败: 请检查 root 权限或查看日志")
+                }
             }
         )
     }
@@ -458,8 +480,15 @@ fun AppSettingsContent(
                     onCheckedChange = { value ->
                         update { if (value) it.copy(freezeSystemApp = true, enabled = true) else it.copy(freezeSystemApp = false) }
                     },
-                    enabled = !forceFreeze && !neverFreezable,
+                    enabled = !forceFreeze && !neverFreezable && !builtinProtected && !writesLocked,
                 )
+                if (builtinProtected) {
+                    Text(
+                        "此应用命中模块内置保护名单；普通系统应用放行开关不会覆盖内置保护。强制忽略仍受用户白名单约束。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             // ------------------------------------------------------------------
@@ -470,16 +499,23 @@ fun AppSettingsContent(
             HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
             AppSwitchRow(
                 title = "强制保护此应用",
-                subtitle = "打开后永不自动 / 手动冻结, 也不参与内存回收 —— 用来保护内置规则没覆盖到的应用",
+                subtitle = if (forceFreeze) "已启用「强制忽略保护规则」，两项互斥；关闭强制忽略后才能启用强制保护。" else
+                    "打开后永不自动 / 手动冻结, 也不参与内存回收 —— 用来保护内置规则没覆盖到的应用",
                 checked = extraProtected,
                 onCheckedChange = { value ->
+                    if (writesLocked) {
+                        toast("配置文件损坏，写入已锁定；请先到内存设置页确认覆盖")
+                        return@AppSwitchRow
+                    }
                     extraProtected = value
+                    if (value) forceFreeze = false
                     AppOptionsStore.setExtraRule(
                         packageName, userId,
-                        protect = value, forceFreeze = forceFreeze,
+                        protect = value, forceFreeze = if (value) false else forceFreeze,
                     ) { ok ->
                         if (!ok) {
                             extraProtected = !value
+                            if (value) forceFreeze = true
                             toast("保存失败: 请检查 root 权限")
                         }
                     }
@@ -490,8 +526,12 @@ fun AppSettingsContent(
             AppSwitchRow(
                 title = "强制忽略保护规则（允许冻结）",
                 subtitle = when {
+                    white -> "用户白名单是绝对保护，强制忽略不能覆盖；先关闭白名单才能允许冻结。"
+                    extraProtected -> "与「强制保护此应用」互斥；先关闭强制保护再启用此项。"
                     neverFreezable ->
                         "android 是 system_server 自身，冻住它等于把模块和系统服务一起冻死，无法放开。"
+                    systemSharedUid ->
+                        "系统共享 uid（与 SystemUI / 电话等共用），强制放开只冻结该进程、不会按 uid 断网/移闹钟；仍有风险，默认关闭。"
                     forceFreeze ->
                         "已跳过所有「不许冻结」规则（含硬保护名单）。只影响冻结，回收保护仍然有效。"
                     else ->
@@ -503,19 +543,23 @@ fun AppSettingsContent(
                     if (value) {
                         showForceConfirm = true
                     } else {
+                        if (writesLocked) {
+                            toast("配置文件损坏，写入已锁定；请先到内存设置页确认覆盖")
+                            return@AppSwitchRow
+                        }
                         forceFreeze = false
                         AppOptionsStore.setExtraRule(
                             packageName, userId,
                             protect = extraProtected, forceFreeze = false,
-                        ) { ok ->
-                            if (!ok) {
-                                forceFreeze = true
-                                toast("保存失败: 请检查 root 权限")
-                            }
+                            ) { ok ->
+                                if (!ok) {
+                                    forceFreeze = true
+                                    toast("保存失败: 请检查 root 权限")
+                                }
                         }
                     }
                 },
-                enabled = !neverFreezable,
+                enabled = !neverFreezable && !white && !extraProtected && !writesLocked,
             )
         }
 
@@ -524,26 +568,43 @@ fun AppSettingsContent(
                 onDismissRequest = { showForceConfirm = false },
                 title = { Text("强制忽略所有保护规则？") },
                 text = {
-                    Text(
-                        "这会跳过这个应用的所有「不许冻结」判断，包括内置白名单、系统应用保护、" +
-                            "Google 保护、代理 / 文件选择器保护，以及硬保护名单" +
-                            "（SystemUI / 设置 / 电话 / 内容提供者 / 桌面）。\n\n" +
-                            "只影响冻结，不影响内存回收；但 SystemUI / 桌面这类进程被冻住后可能" +
-                            "黑屏、无法切换应用，通常只能重启恢复。只有 android 自身永远不能放开。\n\n" +
-                            "确定要放开吗？",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    Column {
+                        Text(
+                            "这会跳过这个应用的所有「不许冻结」判断，包括内置白名单、系统应用保护、" +
+                                "Google 保护、代理 / 文件选择器保护，以及硬保护名单" +
+                                "（SystemUI / 设置 / 电话 / 内容提供者 / 桌面）。\n\n" +
+                                "只影响冻结，不影响内存回收；但 SystemUI / 桌面这类进程被冻住后可能" +
+                                "黑屏、无法切换应用，通常只能重启恢复。只有 android 自身永远不能放开。\n\n" +
+                                "确定要放开吗？",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        if (systemSharedUid) {
+                            Spacer(Modifier.size(8.dp))
+                            Text(
+                                "此应用使用系统共享 uid。放开后只会冻结它自己的进程，不会按整个 uid " +
+                                    "断网、移闹钟或上报冻结，以免影响 SystemUI 等共享同一 uid 的组件。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 },
                 confirmButton = {
                     TextButton(onClick = {
                         showForceConfirm = false
+                        if (writesLocked) {
+                            toast("配置文件损坏，写入已锁定；请先到内存设置页确认覆盖")
+                            return@TextButton
+                        }
                         forceFreeze = true
+                        extraProtected = false
                         AppOptionsStore.setExtraRule(
                             packageName, userId,
-                            protect = extraProtected, forceFreeze = true,
+                            protect = false, forceFreeze = true,
                         ) { ok ->
                             if (!ok) {
                                 forceFreeze = false
+                                extraProtected = true
                                 toast("保存失败: 请检查 root 权限")
                             }
                         }
@@ -627,7 +688,7 @@ fun AppSettingsContent(
                     } else {
                         white = value
                         AppOptionsStore.setWhite(packageName, userId, value) { changed, saved ->
-                            if (!changed && white == value)
+                            if (!saved || !changed)
                                 white = !value
                             if (!saved)
                                 toast("保存失败: 请检查 root 权限")
@@ -762,7 +823,7 @@ fun AppSettingsContent(
                             packageName = packageName,
                             row = row,
                             selected = current.selected.contains(row.name),
-                            canManualFreeze = row.running && appState?.visible != true && !white,
+                            canManualFreeze = row.running && appState?.visible != true && !white && !extraProtected,
                             isWhiteApp = white,
                             onSelectedChange = { checked ->
                                 update {
@@ -914,6 +975,16 @@ private fun AppProcessRow(
     val isMainProcess = row.name == packageName
     // v1.2.3: 白名单是绝对保护, 所有进程的勾选都禁用.
     val selectable = !isWhiteApp
+    val detail = buildString {
+        if (row.running) {
+            append("pid ")
+            append(row.pid)
+            if (row.frozen)
+                append(if (row.manuallyFrozen) " · 已冻结(手动)" else " · 已冻结")
+        } else {
+            append("未运行")
+        }
+    }
 
     Row(
         modifier = Modifier
@@ -921,7 +992,14 @@ private fun AppProcessRow(
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Checkbox(checked = selected, onCheckedChange = onSelectedChange, enabled = selectable)
+        Checkbox(
+            checked = selected,
+            onCheckedChange = onSelectedChange,
+            enabled = selectable,
+            modifier = Modifier.semantics {
+                contentDescription = "选择进程 ${if (isMainProcess) "主进程 " else ""}$displayName，$detail"
+            }
+        )
         Column(modifier = Modifier.weight(1f)) {
             // 进程名可能很长 (例如 com.xxx:push:remote)。这里不再 maxLines=1 + 省略号,
             // 允许换行显示完整名称; SelectionContainer 方便用户长按复制排查.
@@ -942,16 +1020,6 @@ private fun AppProcessRow(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         softWrap = true,
                     )
-                }
-            }
-            val detail = buildString {
-                if (row.running) {
-                    append("pid ")
-                    append(row.pid)
-                    if (row.frozen)
-                        append(if (row.manuallyFrozen) " · 已冻结(手动)" else " · 已冻结")
-                } else {
-                    append("未运行")
                 }
             }
             Text(
@@ -1015,7 +1083,14 @@ private fun AppCollapsibleSectionCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onToggle)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = if (expanded) "收起$title" else "展开$title",
+                        onClick = onToggle,
+                    )
+                    .semantics(mergeDescendants = true) {
+                        stateDescription = if (expanded) "已展开" else "已收起"
+                    }
                     .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1035,7 +1110,7 @@ private fun AppCollapsibleSectionCard(
                 )
                 Icon(
                     imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                    contentDescription = if (expanded) "收起" else "展开",
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp)
                 )
@@ -1075,6 +1150,15 @@ private fun AppSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .semantics(mergeDescendants = true) {
+                stateDescription = if (checked) "已开启" else "已关闭"
+            }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1087,6 +1171,6 @@ private fun AppSwitchRow(
             )
         }
         Spacer(modifier = Modifier.width(8.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
